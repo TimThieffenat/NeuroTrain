@@ -1,122 +1,93 @@
-"""Test Trainer with class weights."""
-
-import sys
-from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+"""Tests for class-weight handling in NeuralNetworkTrainer."""
 
 import numpy as np
-from Core.tensor import Tensor
-from Core.model import NeuralNetwork
-from Core.layer import Linear
+
 from Core.activation import relu
+from Core.layer import Linear
 from Core.loss import categorical_cross_entropy, compute_class_weights
+from Core.model import NeuralNetwork
 from Core.optimizer import Adam
+from Core.tensor import Tensor
 from Data.dataset import Dataset
 from Train.train import NeuralNetworkTrainer
 
 
-def test_trainer_with_class_weights():
-	"""Test that Trainer properly passes class_weights to loss function."""
-	
-	# Create simple model
-	model = NeuralNetwork()
-	model.add(Linear(5, 3))
-	model.add(relu)
-	model.add(Linear(3, 2))
-	
-	# Create imbalanced dataset
-	# Class 0: 10 samples, Class 1: 1 sample
-	x_data = np.random.randn(11, 5).astype(np.float32)
-	y_data = np.vstack([
-		np.eye(2)[0].reshape(1, -1) for _ in range(10)
-	] + [np.array([[0, 1]], dtype=np.float32)])
-	
-	train_dataset = Dataset(
-		x=Tensor(x_data),
-		y=Tensor(y_data)
-	)
-	
-	val_dataset = Dataset(
-		x=Tensor(np.random.randn(3, 5).astype(np.float32)),
-		y=Tensor(np.eye(2)[[0, 1, 0]])
-	)
-	
-	# Compute class weights
-	class_weights = compute_class_weights(train_dataset.y, method="balanced")
-	print(f"Class weights: {class_weights}")
-	
-	# Create trainer WITH class weights
-	trainer_weighted = NeuralNetworkTrainer(
-		model=model,
-		loss_fn=categorical_cross_entropy,
-		optimizer=Adam(model.parameters(), lr=0.01),
-		class_weights=class_weights,
-	)
-	
-	# Train for a few epochs
-	history_weighted = trainer_weighted.train(
-		train_dataset,
-		val_dataset,
-		epochs=5,
-		batch_size=4,
-		verbose=False,
-	)
-	
-	print(f"✓ Trainer with class_weights completed {len(history_weighted)} epochs")
-	print(f"  Final train loss: {history_weighted[-1]['train_loss']:.6f}")
-	print(f"  Final val loss:   {history_weighted[-1]['val_loss']:.6f}")
+def _build_classifier_model() -> NeuralNetwork:
+    model = NeuralNetwork()
+    model.add(Linear(5, 3))
+    model.add(relu)
+    model.add(Linear(3, 2))
+    return model
 
 
-def test_trainer_without_class_weights():
-	"""Test that Trainer still works without class_weights."""
-	
-	# Create simple model
-	model = NeuralNetwork()
-	model.add(Linear(5, 3))
-	model.add(relu)
-	model.add(Linear(3, 2))
-	
-	# Create dataset
-	x_data = np.random.randn(11, 5).astype(np.float32)
-	y_data = np.eye(2)[[0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]]
-	
-	train_dataset = Dataset(
-		x=Tensor(x_data),
-		y=Tensor(y_data)
-	)
-	
-	val_dataset = Dataset(
-		x=Tensor(np.random.randn(3, 5).astype(np.float32)),
-		y=Tensor(np.eye(2)[[0, 1, 0]])
-	)
-	
-	# Create trainer WITHOUT class weights
-	trainer = NeuralNetworkTrainer(
-		model=model,
-		loss_fn=categorical_cross_entropy,
-		optimizer=Adam(model.parameters(), lr=0.01),
-	)
-	
-	# Train for a few epochs
-	history = trainer.train(
-		train_dataset,
-		val_dataset,
-		epochs=5,
-		batch_size=4,
-		verbose=False,
-	)
-	
-	print(f"✓ Trainer without class_weights completed {len(history)} epochs")
-	print(f"  Final train loss: {history[-1]['train_loss']:.6f}")
-	print(f"  Final val loss:   {history[-1]['val_loss']:.6f}")
+def _build_train_val_datasets() -> tuple[Dataset, Dataset]:
+    x_train = np.random.randn(11, 5).astype(np.float32)
+    y_train = np.vstack([np.array([[1, 0]], dtype=np.float32) for _ in range(10)] + [np.array([[0, 1]], dtype=np.float32)])
+    train_dataset = Dataset(x=Tensor(x_train), y=Tensor(y_train))
+
+    x_val = np.random.randn(4, 5).astype(np.float32)
+    y_val = np.eye(2, dtype=np.float32)[[0, 1, 0, 1]]
+    val_dataset = Dataset(x=Tensor(x_val), y=Tensor(y_val))
+    return train_dataset, val_dataset
 
 
-if __name__ == "__main__":
-	print("Testing Trainer with class_weights...\n")
-	test_trainer_without_class_weights()
-	print()
-	test_trainer_with_class_weights()
-	print("\n✅ All Trainer class_weights tests passed!")
+def test_trainer_with_class_weights_runs_and_returns_finite_losses():
+    model = _build_classifier_model()
+    train_dataset, val_dataset = _build_train_val_datasets()
+    class_weights = compute_class_weights(train_dataset.y, method="balanced")
+
+    trainer = NeuralNetworkTrainer(
+        model=model,
+        loss_fn=categorical_cross_entropy,
+        optimizer=Adam(model.parameters(), lr=0.01),
+        class_weights=class_weights,
+    )
+
+    history = trainer.train(train_dataset, val_dataset, epochs=3, batch_size=4, verbose=False)
+
+    assert len(history) == 3
+    assert np.isfinite(history[-1]["train_loss"])
+    assert np.isfinite(history[-1]["val_loss"])
+
+
+def test_trainer_forwards_class_weights_when_loss_supports_it():
+    captured_weights: list[np.ndarray | None] = []
+
+    def weighted_mse(y_true: Tensor, y_pred: Tensor, class_weights=None):
+        captured_weights.append(class_weights)
+        return ((y_pred - y_true) * (y_pred - y_true)).mean()
+
+    model = _build_classifier_model()
+    train_dataset, val_dataset = _build_train_val_datasets()
+    class_weights = np.array([1.0, 2.0], dtype=np.float32)
+
+    trainer = NeuralNetworkTrainer(
+        model=model,
+        loss_fn=weighted_mse,
+        optimizer=Adam(model.parameters(), lr=0.01),
+        class_weights=class_weights,
+    )
+
+    trainer.evaluate_loss(val_dataset, batch_size=2)
+
+    assert len(captured_weights) > 0
+    assert any(weights is class_weights for weights in captured_weights)
+
+
+def test_trainer_falls_back_when_loss_does_not_accept_class_weights():
+    model = _build_classifier_model()
+    train_dataset, val_dataset = _build_train_val_datasets()
+
+    def plain_mse(y_true: Tensor, y_pred: Tensor):
+        return ((y_pred - y_true) * (y_pred - y_true)).mean()
+
+    trainer = NeuralNetworkTrainer(
+        model=model,
+        loss_fn=plain_mse,
+        optimizer=Adam(model.parameters(), lr=0.01),
+        class_weights=np.array([1.0, 3.0], dtype=np.float32),
+    )
+
+    loss = trainer.evaluate_loss(val_dataset, batch_size=2)
+
+    assert np.isfinite(loss)
