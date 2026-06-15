@@ -44,6 +44,8 @@ class RandomForestClassifier(TreeModel):
 		min_samples_leaf: int = 1,
 		max_features: str | int = "sqrt",
 		criterion: str = "gini",
+		split_strategy: str = "quantile",
+		max_split_candidates: int = 128,
 		random_state: Optional[int] = None,
 		bootstrap: bool = True,
 	):
@@ -54,6 +56,8 @@ class RandomForestClassifier(TreeModel):
 		self.min_samples_leaf = min_samples_leaf
 		self.max_features = max_features
 		self.criterion = criterion
+		self.split_strategy = split_strategy
+		self.max_split_candidates = max_split_candidates
 		self.random_state = random_state
 		self.bootstrap = bootstrap
 		
@@ -105,6 +109,7 @@ class RandomForestClassifier(TreeModel):
 			raise ValueError(f"max_features must be int, 'sqrt', or 'log2', got {self.max_features}")
 		
 		# Train each tree
+		log_step = max(1, self.n_trees // 10)
 		for tree_idx in range(self.n_trees):
 			print(f"Training tree {tree_idx + 1}/{self.n_trees}...")
 			# Bootstrap sampling
@@ -126,6 +131,8 @@ class RandomForestClassifier(TreeModel):
 				min_samples_split=self.min_samples_split,
 				min_samples_leaf=self.min_samples_leaf,
 				criterion=self.criterion,
+				split_strategy=self.split_strategy,
+				max_split_candidates=self.max_split_candidates,
 				random_state=self.random_state,
 			)
 			tree.fit(Tensor(x_boot_subset), Tensor(y_boot.reshape(-1, 1).astype(np.float32)))

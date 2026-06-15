@@ -42,6 +42,8 @@ class DecisionTreeClassifier(TreeModel):
 		min_samples_split: int = 2,
 		min_samples_leaf: int = 1,
 		criterion: str = "gini",
+		split_strategy: str = "quantile",
+		max_split_candidates: int = 128,
 		random_state: Optional[int] = None,
 	):
 		super().__init__()
@@ -52,6 +54,15 @@ class DecisionTreeClassifier(TreeModel):
 		if criterion not in ("gini", "entropy"):
 			raise ValueError(f"criterion must be 'gini' or 'entropy', got {criterion}")
 		self.criterion = criterion
+
+		if split_strategy not in ("quantile", "unique"):
+			raise ValueError(
+				f"split_strategy must be 'quantile' or 'unique', got {split_strategy}"
+			)
+		if max_split_candidates < 2:
+			raise ValueError("max_split_candidates must be >= 2")
+		self.split_strategy = split_strategy
+		self.max_split_candidates = max_split_candidates
 		
 		self.random_state = random_state
 		if random_state is not None:
@@ -92,6 +103,20 @@ class DecisionTreeClassifier(TreeModel):
 		self._mark_fitted()
 		return self
 
+	def _get_split_candidates(self, feature_values: np.ndarray) -> np.ndarray:
+		"""Get candidate thresholds for a feature based on split strategy."""
+
+		unique_values = np.unique(feature_values)
+		if unique_values.size <= 1:
+			return unique_values
+
+		if self.split_strategy == "unique" or unique_values.size <= self.max_split_candidates:
+			return unique_values
+
+		quantiles = np.linspace(0.0, 1.0, self.max_split_candidates, dtype=float)
+		candidates = np.quantile(feature_values, quantiles)
+		return np.unique(candidates)
+
 	def _build_tree(
 		self,
 		x: np.ndarray,
@@ -126,10 +151,12 @@ class DecisionTreeClassifier(TreeModel):
 		
 		for feature_idx in range(n_features):
 			feature_values = x[:, feature_idx]
-			unique_values = np.unique(feature_values)
+			split_candidates = self._get_split_candidates(feature_values)
+			if split_candidates.size <= 1:
+				continue
 			
-			# Try splitting at each unique value
-			for threshold in unique_values:
+			# Try splitting at each candidate threshold.
+			for threshold in split_candidates:
 				left_mask = feature_values <= threshold
 				right_mask = ~left_mask
 				

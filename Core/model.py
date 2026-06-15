@@ -53,6 +53,10 @@ class TreeModel(Model, ABC):
     def predict(self, x: Tensor) -> Tensor:
         """Return model predictions for each sample."""
 
+    def __call__(self, x: Tensor) -> Tensor:
+        """Make predictions when called as a function (for evaluation pipeline)."""
+        return self.predict(x)
+
     def predict_proba(self, x: Tensor) -> Tensor:
         """Return class probabilities when available.
 

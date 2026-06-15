@@ -20,11 +20,14 @@ Execution modes:
 import sys
 from pathlib import Path
 
+import numpy as np
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
 	sys.path.insert(0, str(PROJECT_ROOT))
 
 from Core.loss import categorical_cross_entropy
+from Core.tensor import Tensor
 from Data.dataset import load_csv, train_val_split
 from Evaluation.eval import Tester
 from Export.model_io import load_model, save_model, save_predictions
@@ -45,6 +48,20 @@ result_path = "C:/Tim/NeuroT/Project/StellarClassPrediction/Results/predictions_
 TRAIN = True      # Train a new model
 EVAL = True       # Evaluate the trained model on validation data
 INFERENCE = True  # Make predictions on test data
+
+# Fast training profile (balanced speed/quality for large datasets)
+RANDOM_STATE = 42
+N_TREES = 100
+MAX_DEPTH = 10
+MIN_SAMPLES_SPLIT = 20
+MIN_SAMPLES_LEAF = 10
+MAX_FEATURES = "sqrt"
+SPLIT_STRATEGY = "quantile"
+MAX_SPLIT_CANDIDATES = 128
+
+
+# Larger eval batch reduces overhead in evaluation loop.
+EVAL_BATCH_SIZE = 4096
 
 
 # ============================================================================
@@ -77,21 +94,29 @@ if TRAIN:
 	print("=" * 70)
 	print("TRAINING RANDOM FOREST")
 	print("=" * 70)
+
+	train_x = train_dataset.x
+	train_y = train_dataset.y
 	
 	# Build and train Random Forest classifier
 	rf_model = RandomForestClassifier(
-		n_trees=100,
-		max_depth=15,
-		min_samples_split=5,
-		min_samples_leaf=2,
-		max_features='sqrt',
-		criterion='gini',
-		random_state=42,
+		n_trees=N_TREES,
+		max_depth=MAX_DEPTH,
+		min_samples_split=MIN_SAMPLES_SPLIT,
+		min_samples_leaf=MIN_SAMPLES_LEAF,
+		max_features=MAX_FEATURES,
+		criterion="gini",
+		split_strategy=SPLIT_STRATEGY,
+		max_split_candidates=MAX_SPLIT_CANDIDATES,
+		random_state=RANDOM_STATE,
 		bootstrap=True
 	)
 	
-	print(f"Training Random Forest with 100 trees (sqrt feature sampling)...")
-	rf_model.fit(train_dataset.x, train_dataset.y)
+	print(
+		f"Training Random Forest with {N_TREES} trees, depth={MAX_DEPTH}, "
+		f"split={SPLIT_STRATEGY}({MAX_SPLIT_CANDIDATES})..."
+	)
+	rf_model.fit(train_x, train_y)
 	print(f"✓ Training complete\n")
 	save_model(rf_model, model_path)
 	print(f"✓ Model saved to {model_path}\n")
@@ -119,7 +144,7 @@ if EVAL:
 	metrics = tester.test(
 		val_dataset,
 		metrics=["accuracy", "precision", "recall", "f1", "balanced_accuracy"],
-		batch_size=128,
+		batch_size=EVAL_BATCH_SIZE,
 		average="macro",  # Macro-average across all classes
 	)
 

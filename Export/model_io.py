@@ -193,6 +193,8 @@ def _serialize_decision_tree_model(model: DecisionTreeClassifier) -> dict[str, A
             "min_samples_split": model.min_samples_split,
             "min_samples_leaf": model.min_samples_leaf,
             "criterion": model.criterion,
+            "split_strategy": model.split_strategy,
+            "max_split_candidates": model.max_split_candidates,
             "random_state": model.random_state,
         },
         "classes": np.asarray(model.classes_, dtype=int).tolist(),
@@ -208,6 +210,8 @@ def _deserialize_decision_tree_model(payload: dict[str, Any]) -> DecisionTreeCla
         min_samples_split=int(params.get("min_samples_split", 2)),
         min_samples_leaf=int(params.get("min_samples_leaf", 1)),
         criterion=str(params.get("criterion", "gini")),
+        split_strategy=str(params.get("split_strategy", "quantile")),
+        max_split_candidates=int(params.get("max_split_candidates", 128)),
         random_state=params.get("random_state"),
     )
 
@@ -240,6 +244,8 @@ def _serialize_random_forest_model(model: RandomForestClassifier) -> dict[str, A
             "min_samples_leaf": model.min_samples_leaf,
             "max_features": model.max_features,
             "criterion": model.criterion,
+            "split_strategy": model.split_strategy,
+            "max_split_candidates": model.max_split_candidates,
             "random_state": model.random_state,
             "bootstrap": model.bootstrap,
         },
@@ -258,6 +264,8 @@ def _deserialize_random_forest_model(payload: dict[str, Any]) -> RandomForestCla
         min_samples_leaf=int(params.get("min_samples_leaf", 1)),
         max_features=params.get("max_features", "sqrt"),
         criterion=str(params.get("criterion", "gini")),
+        split_strategy=str(params.get("split_strategy", "quantile")),
+        max_split_candidates=int(params.get("max_split_candidates", 128)),
         random_state=params.get("random_state"),
         bootstrap=bool(params.get("bootstrap", True)),
     )
