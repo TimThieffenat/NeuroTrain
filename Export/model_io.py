@@ -9,9 +9,11 @@ import numpy as np
 from Core.activation import relu, sigmoid, softmax, tanh
 from Core.dropout import Dropout
 from Core.layer import Activation, Layer, Linear
-from Core.model import NeuralNetwork
+from Core.model import Model, NeuralNetwork
 from Core.normalization import BatchNorm, LayerNorm, InstanceNorm
 from Core.tensor import Tensor
+from Tree.decision_tree import DecisionTreeClassifier, TreeNode
+from Tree.random_forest import RandomForestClassifier
 
 _FORMAT_VERSION = "neurotrain-model-v1"
 
@@ -135,26 +137,176 @@ def _deserialize_layer(payload: dict[str, Any]) -> Layer:
     raise ValueError(f"Unsupported layer type in JSON: {layer_type}")
 
 
-def save_model(model: NeuralNetwork, file_path: str | Path) -> Path:
+def _serialize_tree_node(node: TreeNode | None) -> dict[str, Any] | None:
+    if node is None:
+        return None
+
+    payload: dict[str, Any] = {
+        "is_leaf": bool(node.is_leaf),
+        "class_counts": None,
+        "feature_index": None,
+        "threshold": None,
+        "left": None,
+        "right": None,
+    }
+
+    if node.class_counts is not None:
+        payload["class_counts"] = np.asarray(node.class_counts, dtype=float).tolist()
+
+    if not node.is_leaf:
+        payload["feature_index"] = int(node.feature_index)
+        payload["threshold"] = float(node.threshold)
+        payload["left"] = _serialize_tree_node(node.left)
+        payload["right"] = _serialize_tree_node(node.right)
+
+    return payload
+
+
+def _deserialize_tree_node(payload: dict[str, Any] | None) -> TreeNode | None:
+    if payload is None:
+        return None
+
+    node = TreeNode()
+    node.is_leaf = bool(payload.get("is_leaf", False))
+
+    class_counts = payload.get("class_counts")
+    if class_counts is not None:
+        node.class_counts = np.asarray(class_counts, dtype=float)
+
+    if not node.is_leaf:
+        node.feature_index = int(payload["feature_index"])
+        node.threshold = float(payload["threshold"])
+        node.left = _deserialize_tree_node(payload.get("left"))
+        node.right = _deserialize_tree_node(payload.get("right"))
+
+    return node
+
+
+def _serialize_decision_tree_model(model: DecisionTreeClassifier) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted DecisionTreeClassifier")
+
+    return {
+        "model_type": "DecisionTreeClassifier",
+        "params": {
+            "max_depth": model.max_depth,
+            "min_samples_split": model.min_samples_split,
+            "min_samples_leaf": model.min_samples_leaf,
+            "criterion": model.criterion,
+            "random_state": model.random_state,
+        },
+        "classes": np.asarray(model.classes_, dtype=int).tolist(),
+        "n_classes": int(model.n_classes_),
+        "root": _serialize_tree_node(model.root),
+    }
+
+
+def _deserialize_decision_tree_model(payload: dict[str, Any]) -> DecisionTreeClassifier:
+    params = payload.get("params", {})
+    model = DecisionTreeClassifier(
+        max_depth=params.get("max_depth"),
+        min_samples_split=int(params.get("min_samples_split", 2)),
+        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
+        criterion=str(params.get("criterion", "gini")),
+        random_state=params.get("random_state"),
+    )
+
+    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
+    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
+    model.root = _deserialize_tree_node(payload.get("root"))
+    model._mark_fitted()
+    return model
+
+
+def _serialize_random_forest_model(model: RandomForestClassifier) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted RandomForestClassifier")
+
+    trees_payload: list[dict[str, Any]] = []
+    for tree, feature_indices in zip(model.trees, model.feature_indices_per_tree):
+        trees_payload.append(
+            {
+                "feature_indices": np.asarray(feature_indices, dtype=int).tolist(),
+                "tree": _serialize_decision_tree_model(tree),
+            }
+        )
+
+    return {
+        "model_type": "RandomForestClassifier",
+        "params": {
+            "n_trees": model.n_trees,
+            "max_depth": model.max_depth,
+            "min_samples_split": model.min_samples_split,
+            "min_samples_leaf": model.min_samples_leaf,
+            "max_features": model.max_features,
+            "criterion": model.criterion,
+            "random_state": model.random_state,
+            "bootstrap": model.bootstrap,
+        },
+        "classes": np.asarray(model.classes_, dtype=int).tolist(),
+        "n_classes": int(model.n_classes_),
+        "trees": trees_payload,
+    }
+
+
+def _deserialize_random_forest_model(payload: dict[str, Any]) -> RandomForestClassifier:
+    params = payload.get("params", {})
+    model = RandomForestClassifier(
+        n_trees=int(params.get("n_trees", 100)),
+        max_depth=params.get("max_depth"),
+        min_samples_split=int(params.get("min_samples_split", 2)),
+        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
+        max_features=params.get("max_features", "sqrt"),
+        criterion=str(params.get("criterion", "gini")),
+        random_state=params.get("random_state"),
+        bootstrap=bool(params.get("bootstrap", True)),
+    )
+
+    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
+    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
+
+    trees_payload = payload.get("trees", [])
+    model.trees = []
+    model.feature_indices_per_tree = []
+    for item in trees_payload:
+        model.feature_indices_per_tree.append(np.asarray(item["feature_indices"], dtype=int))
+        model.trees.append(_deserialize_decision_tree_model(item["tree"]))
+
+    model._mark_fitted()
+    return model
+
+
+def save_model(model: Model, file_path: str | Path) -> Path:
     """Save a model architecture and weights to JSON.
 
     The model must expose a ``layers`` attribute compatible with ``Model``.
     """
 
-    if not hasattr(model, "layers"):
-        raise ValueError("Model must expose a 'layers' attribute to be serialized")
-
-    # Dropout is a training-time regularization layer and should not be persisted.
-    layers_payload = [
-        _serialize_layer(layer)
-        for layer in model.layers
-        if not isinstance(layer, Dropout)
-    ]
-    payload = {
-        "format": _FORMAT_VERSION,
-        "model_class": model.__class__.__name__,
-        "layers": layers_payload,
-    }
+    if isinstance(model, NeuralNetwork):
+        # Dropout is a training-time regularization layer and should not be persisted.
+        layers_payload = [
+            _serialize_layer(layer)
+            for layer in model.layers
+            if not isinstance(layer, Dropout)
+        ]
+        payload = {
+            "format": _FORMAT_VERSION,
+            "model_type": "NeuralNetwork",
+            "model_class": model.__class__.__name__,
+            "layers": layers_payload,
+        }
+    elif isinstance(model, RandomForestClassifier):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_random_forest_model(model),
+        }
+    elif isinstance(model, DecisionTreeClassifier):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_decision_tree_model(model),
+        }
+    else:
+        raise ValueError(f"Unsupported model type for serialization: {type(model).__name__}")
 
     output_path = Path(file_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,8 +314,8 @@ def save_model(model: NeuralNetwork, file_path: str | Path) -> Path:
     return output_path
 
 
-def load_model(file_path: str | Path) -> NeuralNetwork:
-    """Load a model from JSON and return a ``NeuralNetwork`` instance."""
+def load_model(file_path: str | Path) -> Model:
+    """Load a model from JSON and return a model instance."""
 
     input_path = Path(file_path)
     payload = json.loads(input_path.read_text(encoding="utf-8"))
@@ -173,12 +325,25 @@ def load_model(file_path: str | Path) -> NeuralNetwork:
             f"Unsupported model format: {payload.get('format')}. Expected '{_FORMAT_VERSION}'."
         )
 
-    layers_payload = payload.get("layers")
-    if not isinstance(layers_payload, list):
-        raise ValueError("Invalid model JSON: 'layers' must be a list")
+    model_type = payload.get("model_type")
+    if model_type is None:
+        # Backward compatibility with legacy JSON files.
+        model_type = "NeuralNetwork"
 
-    layers = [_deserialize_layer(item) for item in layers_payload]
-    return NeuralNetwork(layers)
+    if model_type == "NeuralNetwork":
+        layers_payload = payload.get("layers")
+        if not isinstance(layers_payload, list):
+            raise ValueError("Invalid model JSON: 'layers' must be a list")
+        layers = [_deserialize_layer(item) for item in layers_payload]
+        return NeuralNetwork(layers)
+
+    if model_type == "RandomForestClassifier":
+        return _deserialize_random_forest_model(payload)
+
+    if model_type == "DecisionTreeClassifier":
+        return _deserialize_decision_tree_model(payload)
+
+    raise ValueError(f"Unsupported model type in JSON: {model_type}")
 
 
 

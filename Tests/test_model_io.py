@@ -9,6 +9,7 @@ from Core.layer import Linear
 from Core.model import NeuralNetwork
 from Core.tensor import Tensor
 from Export.model_io import load_model, save_model
+from Tree.random_forest import RandomForestClassifier
 
 
 def build_model(input_dim: int, hidden_dim: int, output_dim: int) -> NeuralNetwork:
@@ -61,3 +62,30 @@ def test_save_model_ignores_dropout_layers(tmp_path: Path):
     layer_types = [layer["type"] for layer in payload["layers"]]
     assert "Dropout" not in layer_types
     assert layer_types == ["Linear", "Activation", "Linear"]
+
+
+def test_save_and_load_random_forest_round_trip(tmp_path: Path):
+    rng = np.random.default_rng(42)
+    x = Tensor(rng.normal(size=(60, 4)).astype(np.float32))
+    y_idx = (x.numpy()[:, 0] + x.numpy()[:, 1] > 0).astype(int)
+    y = Tensor(np.eye(2, dtype=np.float32)[y_idx])
+
+    model = RandomForestClassifier(
+        n_trees=3,
+        max_depth=4,
+        min_samples_split=2,
+        min_samples_leaf=1,
+        max_features="sqrt",
+        random_state=123,
+        bootstrap=True,
+    )
+    model.fit(x, y)
+
+    model_path = tmp_path / "rf_model.json"
+    save_model(model, model_path)
+
+    loaded_model = load_model(model_path)
+    pred_before = model.predict(x).numpy()
+    pred_after = loaded_model.predict(x).numpy()
+
+    assert np.allclose(pred_before, pred_after)
