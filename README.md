@@ -91,6 +91,8 @@ Implemented:
 - DropOut
 - Normalization
 - Class Weigth
+- Tree
+- RandomForest
 
 Not implemented yet:
 
@@ -104,3 +106,4 @@ Not implemented yet:
 - K-Split Validation
 - Data Agmentation
 - PostProcess
+- XGBoost
