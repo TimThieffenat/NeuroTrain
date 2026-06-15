@@ -7,6 +7,7 @@ from Core.loss import mse_loss
 from Core.tensor import Tensor
 from Data.dataset import Dataset, train_val_split
 from Evaluation.eval import Tester
+from Tree.xgboost import XGBoostClassifier
 
 
 def build_model() -> NeuralNetwork:
@@ -36,3 +37,40 @@ def test_tester_can_compute_loss_and_metrics():
     assert np.isfinite(loss)
     assert set(metrics.keys()) == {"mse", "rmse", "mae", "r2"}
     assert all(np.isfinite(v) for v in metrics.values())
+
+
+def test_tester_can_evaluate_xgboost_classification_metrics():
+    rng = np.random.default_rng(9)
+    x_np = rng.normal(size=(120, 3)).astype(np.float32)
+    y_idx = (x_np[:, 0] - 0.5 * x_np[:, 1] > 0).astype(int)
+    y_np = np.eye(2, dtype=np.float32)[y_idx]
+
+    dataset = Dataset(Tensor(x_np), Tensor(y_np))
+    train_ds, test_ds = train_val_split(dataset, val_ratio=0.25, shuffle=False)
+
+    model = XGBoostClassifier(
+        n_rounds=8,
+        learning_rate=0.25,
+        max_depth=2,
+        subsample=0.9,
+        split_strategy="unique",
+        random_state=13,
+    )
+    model.fit(train_ds.x, train_ds.y)
+
+    tester = Tester(model=model)
+    metrics = tester.test_classification(
+        test_ds,
+        batch_size=32,
+        average="binary",
+    )
+
+    assert set(metrics.keys()) == {
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+        "balanced_accuracy",
+        "specificity",
+    }
+    assert all(np.isfinite(value) for value in metrics.values())

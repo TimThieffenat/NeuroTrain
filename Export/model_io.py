@@ -14,6 +14,8 @@ from Core.normalization import BatchNorm, LayerNorm, InstanceNorm
 from Core.tensor import Tensor
 from Tree.decision_tree import DecisionTreeClassifier, TreeNode
 from Tree.random_forest import RandomForestClassifier
+from Tree.regression_tree import RegressionTreeNode, RegressionTreeRegressor
+from Tree.xgboost import XGBoostClassifier
 
 _FORMAT_VERSION = "neurotrain-model-v1"
 
@@ -182,6 +184,52 @@ def _deserialize_tree_node(payload: dict[str, Any] | None) -> TreeNode | None:
     return node
 
 
+def _serialize_regression_tree_node(
+    node: RegressionTreeNode | None,
+) -> dict[str, Any] | None:
+    if node is None:
+        return None
+
+    payload: dict[str, Any] = {
+        "is_leaf": bool(node.is_leaf),
+        "value": None if node.value is None else float(node.value),
+        "feature_index": None,
+        "threshold": None,
+        "left": None,
+        "right": None,
+    }
+
+    if not node.is_leaf:
+        payload["feature_index"] = int(node.feature_index)
+        payload["threshold"] = float(node.threshold)
+        payload["left"] = _serialize_regression_tree_node(node.left)
+        payload["right"] = _serialize_regression_tree_node(node.right)
+
+    return payload
+
+
+def _deserialize_regression_tree_node(
+    payload: dict[str, Any] | None,
+) -> RegressionTreeNode | None:
+    if payload is None:
+        return None
+
+    node = RegressionTreeNode()
+    node.is_leaf = bool(payload.get("is_leaf", False))
+
+    value = payload.get("value")
+    if value is not None:
+        node.value = float(value)
+
+    if not node.is_leaf:
+        node.feature_index = int(payload["feature_index"])
+        node.threshold = float(payload["threshold"])
+        node.left = _deserialize_regression_tree_node(payload.get("left"))
+        node.right = _deserialize_regression_tree_node(payload.get("right"))
+
+    return node
+
+
 def _serialize_decision_tree_model(model: DecisionTreeClassifier) -> dict[str, Any]:
     if not model.is_fitted:
         raise ValueError("Cannot serialize an unfitted DecisionTreeClassifier")
@@ -255,6 +303,74 @@ def _serialize_random_forest_model(model: RandomForestClassifier) -> dict[str, A
     }
 
 
+def _serialize_regression_tree_model(model: RegressionTreeRegressor) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted RegressionTreeRegressor")
+
+    return {
+        "model_type": "RegressionTreeRegressor",
+        "params": {
+            "max_depth": model.max_depth,
+            "min_samples_split": model.min_samples_split,
+            "min_samples_leaf": model.min_samples_leaf,
+            "split_strategy": model.split_strategy,
+            "max_split_candidates": model.max_split_candidates,
+            "l2_regularization": model.l2_regularization,
+            "random_state": model.random_state,
+        },
+        "root": _serialize_regression_tree_node(model.root),
+    }
+
+
+def _deserialize_regression_tree_model(payload: dict[str, Any]) -> RegressionTreeRegressor:
+    params = payload.get("params", {})
+    model = RegressionTreeRegressor(
+        max_depth=params.get("max_depth"),
+        min_samples_split=int(params.get("min_samples_split", 2)),
+        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
+        split_strategy=str(params.get("split_strategy", "quantile")),
+        max_split_candidates=int(params.get("max_split_candidates", 128)),
+        l2_regularization=float(params.get("l2_regularization", 0.0)),
+        random_state=params.get("random_state"),
+    )
+
+    model.root = _deserialize_regression_tree_node(payload.get("root"))
+    model._mark_fitted()
+    return model
+
+
+def _serialize_xgboost_model(model: XGBoostClassifier) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted XGBoostClassifier")
+
+    boosters_payload: list[list[dict[str, Any]]] = []
+    for class_boosters in model.boosters_:
+        boosters_payload.append(
+            [_serialize_regression_tree_model(tree) for tree in class_boosters]
+        )
+
+    return {
+        "model_type": "XGBoostClassifier",
+        "params": {
+            "n_rounds": model.n_rounds,
+            "learning_rate": model.learning_rate,
+            "max_depth": model.max_depth,
+            "min_samples_split": model.min_samples_split,
+            "min_samples_leaf": model.min_samples_leaf,
+            "subsample": model.subsample,
+            "split_strategy": model.split_strategy,
+            "max_split_candidates": model.max_split_candidates,
+            "l2_regularization": model.l2_regularization,
+            "random_state": model.random_state,
+            "verbose": model.verbose,
+        },
+        "classes": np.asarray(model.classes_, dtype=int).tolist(),
+        "n_classes": int(model.n_classes_),
+        "base_scores": np.asarray(model.base_scores_, dtype=float).tolist(),
+        "boosters": boosters_payload,
+    }
+
+
 def _deserialize_random_forest_model(payload: dict[str, Any]) -> RandomForestClassifier:
     params = payload.get("params", {})
     model = RandomForestClassifier(
@@ -284,6 +400,35 @@ def _deserialize_random_forest_model(payload: dict[str, Any]) -> RandomForestCla
     return model
 
 
+def _deserialize_xgboost_model(payload: dict[str, Any]) -> XGBoostClassifier:
+    params = payload.get("params", {})
+    model = XGBoostClassifier(
+        n_rounds=int(params.get("n_rounds", 50)),
+        learning_rate=float(params.get("learning_rate", 0.1)),
+        max_depth=params.get("max_depth"),
+        min_samples_split=int(params.get("min_samples_split", 2)),
+        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
+        subsample=float(params.get("subsample", 1.0)),
+        split_strategy=str(params.get("split_strategy", "quantile")),
+        max_split_candidates=int(params.get("max_split_candidates", 128)),
+        l2_regularization=float(params.get("l2_regularization", 1.0)),
+        random_state=params.get("random_state"),
+        verbose=bool(params.get("verbose", False)),
+    )
+
+    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
+    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
+    model.base_scores_ = np.asarray(payload.get("base_scores", []), dtype=np.float32)
+    model.boosters_ = []
+    for class_boosters in payload.get("boosters", []):
+        model.boosters_.append(
+            [_deserialize_regression_tree_model(tree_payload) for tree_payload in class_boosters]
+        )
+
+    model._mark_fitted()
+    return model
+
+
 def save_model(model: Model, file_path: str | Path) -> Path:
     """Save a model architecture and weights to JSON.
 
@@ -307,6 +452,16 @@ def save_model(model: Model, file_path: str | Path) -> Path:
         payload = {
             "format": _FORMAT_VERSION,
             **_serialize_random_forest_model(model),
+        }
+    elif isinstance(model, XGBoostClassifier):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_xgboost_model(model),
+        }
+    elif isinstance(model, RegressionTreeRegressor):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_regression_tree_model(model),
         }
     elif isinstance(model, DecisionTreeClassifier):
         payload = {
@@ -347,6 +502,12 @@ def load_model(file_path: str | Path) -> Model:
 
     if model_type == "RandomForestClassifier":
         return _deserialize_random_forest_model(payload)
+
+    if model_type == "XGBoostClassifier":
+        return _deserialize_xgboost_model(payload)
+
+    if model_type == "RegressionTreeRegressor":
+        return _deserialize_regression_tree_model(payload)
 
     if model_type == "DecisionTreeClassifier":
         return _deserialize_decision_tree_model(payload)

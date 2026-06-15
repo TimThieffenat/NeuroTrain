@@ -6,6 +6,8 @@ import pytest
 from Core.tensor import Tensor
 from Tree.decision_tree import DecisionTreeClassifier
 from Tree.random_forest import RandomForestClassifier
+from Tree.regression_tree import RegressionTreeRegressor
+from Tree.xgboost import XGBoostClassifier
 
 
 def _binary_dataset(n_samples: int, n_features: int) -> tuple[Tensor, Tensor]:
@@ -111,3 +113,79 @@ def test_random_forest_rejects_invalid_max_features_value():
 
     with pytest.raises(ValueError, match="max_features"):
         forest.fit(x, y)
+
+
+def test_regression_tree_fits_piecewise_targets():
+    x_data = np.linspace(-1.0, 1.0, 80, dtype=np.float32).reshape(-1, 1)
+    y_data = np.where(x_data[:, 0] <= 0.0, -2.0, 3.0).astype(np.float32).reshape(-1, 1)
+
+    tree = RegressionTreeRegressor(max_depth=2, split_strategy="unique")
+    tree.fit(Tensor(x_data), Tensor(y_data))
+    predictions = tree.predict(Tensor(x_data)).numpy()
+
+    assert tree.is_fitted
+    assert predictions.shape == (80, 1)
+    np.testing.assert_allclose(predictions[:40], -2.0, atol=1e-5)
+    np.testing.assert_allclose(predictions[40:], 3.0, atol=1e-5)
+
+
+def test_regression_tree_predict_before_fit_raises_value_error():
+    tree = RegressionTreeRegressor()
+
+    with pytest.raises(ValueError, match="not been fitted"):
+        tree.predict(Tensor(np.random.randn(6, 2).astype(np.float32)))
+
+
+def test_xgboost_classifier_fit_and_predict_produce_probabilities():
+    x, y = _binary_dataset(n_samples=160, n_features=3)
+    model = XGBoostClassifier(
+        n_rounds=12,
+        learning_rate=0.3,
+        max_depth=2,
+        subsample=0.9,
+        split_strategy="unique",
+        random_state=7,
+    )
+
+    model.fit(x, y)
+    predictions = model.predict(x).numpy()
+    probabilities = model.predict_proba(x).numpy()
+
+    assert model.is_fitted
+    assert len(model.boosters_) == 2
+    assert all(len(class_boosters) == 12 for class_boosters in model.boosters_)
+    assert predictions.shape == (160, 2)
+    assert probabilities.shape == (160, 2)
+    np.testing.assert_allclose(np.sum(probabilities, axis=1), np.ones(160), atol=1e-6)
+
+
+def test_xgboost_classifier_supports_multiclass_ovr():
+    x_data = np.random.randn(180, 4).astype(np.float32)
+    combined = x_data[:, 0] + 0.5 * x_data[:, 1] - x_data[:, 2]
+    y_idx = np.minimum(np.digitize(combined, bins=[-0.5, 0.5]), 2)
+    y = Tensor(np.eye(3, dtype=np.float32)[y_idx])
+
+    model = XGBoostClassifier(
+        n_rounds=10,
+        learning_rate=0.2,
+        max_depth=2,
+        subsample=1.0,
+        split_strategy="unique",
+        random_state=11,
+    )
+    model.fit(Tensor(x_data), y)
+
+    predictions = model.predict(Tensor(x_data)).numpy()
+    probabilities = model.predict_proba(Tensor(x_data)).numpy()
+
+    assert model.n_classes_ == 3
+    assert predictions.shape == (180, 3)
+    assert probabilities.shape == (180, 3)
+    np.testing.assert_allclose(np.sum(probabilities, axis=1), np.ones(180), atol=1e-6)
+
+
+def test_xgboost_predict_before_fit_raises_value_error():
+    model = XGBoostClassifier(n_rounds=2)
+
+    with pytest.raises(ValueError, match="not been fitted"):
+        model.predict(Tensor(np.random.randn(5, 2).astype(np.float32)))
