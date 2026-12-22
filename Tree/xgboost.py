@@ -3,7 +3,7 @@
 import numpy as np
 from typing import Optional
 
-from Core.model import TreeModel
+from Core.model import TreeModel, class_indices, one_hot
 from Core.tensor import Tensor
 from Tree.regression_tree import RegressionTreeRegressor
 
@@ -120,10 +120,7 @@ class XGBoostClassifier(TreeModel):
 			raise ValueError("Model has not been fitted yet. Call fit() first.")
 
 		proba = self.predict_proba(x).numpy()
-		class_indices = np.argmax(proba, axis=1)
-		one_hot = np.zeros((len(class_indices), self.n_classes_), dtype=np.float32)
-		one_hot[np.arange(len(class_indices)), class_indices] = 1.0
-		return Tensor(one_hot)
+		return Tensor(one_hot(np.argmax(proba, axis=1), self.n_classes_))
 
 	def _prepare_targets(self, y: np.ndarray) -> np.ndarray:
 		"""Convert labels to a dense one-hot matrix."""
@@ -131,13 +128,7 @@ class XGBoostClassifier(TreeModel):
 		if y.ndim == 2 and y.shape[1] > 1:
 			return y.astype(np.float32)
 
-		class_indices = y.reshape(-1).astype(int)
-		classes = np.unique(class_indices)
-		class_to_position = {class_value: position for position, class_value in enumerate(classes)}
-		targets = np.zeros((len(class_indices), len(classes)), dtype=np.float32)
-		for row_index, class_value in enumerate(class_indices):
-			targets[row_index, class_to_position[class_value]] = 1.0
-		return targets
+		return one_hot(*class_indices(y))
 
 	def _compute_scores(self, x_data: np.ndarray) -> np.ndarray:
 		"""Aggregate base scores and boosting updates."""

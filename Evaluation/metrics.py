@@ -31,11 +31,27 @@ def _labels_from_predictions(y_pred: Any, threshold: float = 0.5) -> np.ndarray:
     return np.argmax(arr, axis=1)
 
 
+def _check_lengths(y_true: np.ndarray, y_pred: np.ndarray) -> None:
+    if len(y_true) != len(y_pred):
+        raise ValueError(f"y_true and y_pred must have the same length, got {len(y_true)} and {len(y_pred)}")
+
+
+def _regression_pair(y_true: Any, y_pred: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Give both arrays the same shape: ``(n,)`` against ``(n, 1)`` would broadcast to ``(n, n)``."""
+
+    true = _to_numpy(y_true)
+    pred = _to_numpy(y_pred)
+    if true.size != pred.size:
+        raise ValueError(f"y_true and y_pred must have the same size, got {true.shape} and {pred.shape}")
+    return true, pred.reshape(true.shape)
+
+
 def confusion_matrix(y_true: Any, y_pred: Any, threshold: float = 0.5) -> np.ndarray:
     """Compute confusion matrix from true labels and model outputs."""
 
     true_labels = _labels_from_targets(y_true)
     pred_labels = _labels_from_predictions(y_pred, threshold=threshold)
+    _check_lengths(true_labels, pred_labels)
 
     num_classes = int(max(true_labels.max(initial=0), pred_labels.max(initial=0)) + 1)
     matrix = np.zeros((num_classes, num_classes), dtype=int)
@@ -47,6 +63,7 @@ def confusion_matrix(y_true: Any, y_pred: Any, threshold: float = 0.5) -> np.nda
 def accuracy(y_true: Any, y_pred: Any, threshold: float = 0.5) -> float:
     true_labels = _labels_from_targets(y_true)
     pred_labels = _labels_from_predictions(y_pred, threshold=threshold)
+    _check_lengths(true_labels, pred_labels)
     return float(np.mean(true_labels == pred_labels))
 
 
@@ -134,6 +151,7 @@ def top_k_accuracy(y_true: Any, y_pred: Any, k: int = 3) -> float:
     scores = _to_numpy(y_pred)
     if scores.ndim != 2:
         raise ValueError("top_k_accuracy expects y_pred with shape (n_samples, n_classes)")
+    _check_lengths(true_labels, scores)
     if k <= 0:
         raise ValueError("k must be > 0")
 
@@ -173,8 +191,7 @@ def classification_report(
 
 
 def mse(y_true: Any, y_pred: Any) -> float:
-    true = _to_numpy(y_true)
-    pred = _to_numpy(y_pred)
+    true, pred = _regression_pair(y_true, y_pred)
     return float(np.mean((pred - true) ** 2))
 
 
@@ -183,14 +200,12 @@ def rmse(y_true: Any, y_pred: Any) -> float:
 
 
 def mae(y_true: Any, y_pred: Any) -> float:
-    true = _to_numpy(y_true)
-    pred = _to_numpy(y_pred)
+    true, pred = _regression_pair(y_true, y_pred)
     return float(np.mean(np.abs(pred - true)))
 
 
 def r2_score(y_true: Any, y_pred: Any) -> float:
-    true = _to_numpy(y_true)
-    pred = _to_numpy(y_pred)
+    true, pred = _regression_pair(y_true, y_pred)
 
     ss_res = float(np.sum((true - pred) ** 2))
     ss_tot = float(np.sum((true - np.mean(true)) ** 2))

@@ -47,6 +47,15 @@ class Dataset:
 			yield self.x[batch_indices], self.y[batch_indices]
 
 
+def _numeric(column: np.ndarray, dtype: np.dtype) -> np.ndarray:
+	"""Convert a text column to numbers, empty cells to NaN. Raises ValueError if it holds text."""
+
+	empty = np.char.strip(column) == ""
+	if not empty.all():
+		column = np.where(empty, "nan", column)
+	return column.astype(dtype).reshape(-1, 1)
+
+
 def load_csv(
 	file_path: str | Path,
 	target_columns: int | list[int] | tuple[int, ...] | None = -1,
@@ -62,6 +71,8 @@ def load_csv(
 	
 	If target_columns=None, all columns (except id_columns) are treated as features,
 	and a dummy target column of zeros is created.
+
+	An empty cell in a column of numbers becomes NaN.
 	"""
 
 	path = Path(file_path)
@@ -72,6 +83,7 @@ def load_csv(
 		path,
 		delimiter=delimiter,
 		dtype=str,
+		comments=None,
 		skip_header=1 if skip_header else 0,
 	)
 
@@ -142,7 +154,7 @@ def load_csv(
 		for col in range(data.shape[1]):
 			column = data[:, col]
 			try:
-				numeric_column = column.astype(output_dtype).reshape(-1, 1)
+				numeric_column = _numeric(column, output_dtype)
 				feature_blocks.append(numeric_column)
 			except ValueError:
 				if not np.issubdtype(output_dtype, np.floating):
@@ -196,7 +208,7 @@ def load_csv(
 	for col in range(feature_data.shape[1]):
 		column = feature_data[:, col]
 		try:
-			numeric_column = column.astype(output_dtype).reshape(-1, 1)
+			numeric_column = _numeric(column, output_dtype)
 			feature_blocks.append(numeric_column)
 		except ValueError:
 			if not allow_one_hot:
@@ -217,7 +229,7 @@ def load_csv(
 	for col in range(target_data.shape[1]):
 		column = target_data[:, col]
 		try:
-			numeric_column = column.astype(output_dtype).reshape(-1, 1)
+			numeric_column = _numeric(column, output_dtype)
 			target_blocks.append(numeric_column)
 		except ValueError:
 			if not allow_one_hot:

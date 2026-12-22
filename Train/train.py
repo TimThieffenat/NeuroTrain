@@ -147,6 +147,7 @@ class NeuralNetworkTrainer:
 
         for epoch in range(first_epoch, last_epoch + 1):
             train_losses: list[float] = []
+            batch_sizes: list[int] = []
             if final_lr is not None:
                 self.optimizer.lr = cosine_decay(epoch - first_epoch, epochs - 1, first_lr, final_lr)
             self.model.train()  # Enable dropout during training
@@ -155,6 +156,7 @@ class NeuralNetworkTrainer:
                 y_pred = self.model(x_batch)
                 loss = self._call_loss_fn(y_batch, y_pred)
                 train_losses.append(float(loss.numpy()))
+                batch_sizes.append(len(x_batch))
                 if not np.isfinite(train_losses[-1]):
                     break
 
@@ -163,7 +165,7 @@ class NeuralNetworkTrainer:
                     loss.backward()
                     self.optimizer.step()
 
-            train_loss = float(np.mean(train_losses)) if train_losses else float("nan")
+            train_loss = float(np.average(train_losses, weights=batch_sizes)) if train_losses else float("nan")
             self.model.eval()  # Disable dropout during validation
             val_loss = self.evaluate_loss(val_dataset, batch_size=batch_size)
             diverged = not np.isfinite(train_loss) and bool(train_losses)
@@ -367,16 +369,18 @@ class NeuralNetworkTrainer:
         """Compute average loss on a dataset."""
 
         losses: list[float] = []
+        batch_sizes: list[int] = []
         self.model.eval()  # Disable dropout during evaluation
         with no_grad():
             for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
                 y_pred = self.model(x_batch)
                 loss = self._call_loss_fn(y_batch, y_pred)
                 losses.append(float(loss.numpy()))
+                batch_sizes.append(len(x_batch))
 
         if not losses:
             return float("nan")
-        return float(np.mean(losses))
+        return float(np.average(losses, weights=batch_sizes))
 
     # Backward-compatible alias.
     def evaluate(self, dataset: Dataset, batch_size: int = 32) -> float:

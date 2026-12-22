@@ -37,15 +37,17 @@ class Tester:
             raise ValueError("Tester.test_loss requires a loss_fn")
 
         losses: list[float] = []
+        batch_sizes: list[int] = []
         with evaluation_mode(self.model):
             for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
                 y_pred = self.model(x_batch)
                 loss = self.loss_fn(y_batch, y_pred)
                 losses.append(float(loss.numpy()))
+                batch_sizes.append(len(x_batch))
 
         if not losses:
             return float("nan")
-        return float(sum(losses) / len(losses))
+        return float(np.average(losses, weights=batch_sizes))
 
     def predict(self, dataset: Dataset, batch_size: int = 32):
         """Return stacked true labels and predictions."""

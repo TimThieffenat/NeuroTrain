@@ -213,7 +213,7 @@ class Tensor:
         def _backward() -> None:
             if out.grad is None or not self.requires_grad:
                 return
-            inverse_axes = np.argsort(axes_used)
+            inverse_axes = np.argsort([axis % self.ndim for axis in axes_used])
             self._accumulate_grad(np.transpose(out.grad, axes=inverse_axes))
 
         out._backward = _backward
