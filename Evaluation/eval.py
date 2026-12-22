@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from typing import Callable
 
+from Core.model import evaluation_mode
 from Data.dataset import Dataset
 from Evaluation.metrics import (
     accuracy,
@@ -36,10 +37,11 @@ class Tester:
             raise ValueError("Tester.test_loss requires a loss_fn")
 
         losses: list[float] = []
-        for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-            y_pred = self.model(x_batch)
-            loss = self.loss_fn(y_batch, y_pred)
-            losses.append(float(loss.numpy()))
+        with evaluation_mode(self.model):
+            for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
+                y_pred = self.model(x_batch)
+                loss = self.loss_fn(y_batch, y_pred)
+                losses.append(float(loss.numpy()))
 
         if not losses:
             return float("nan")
@@ -114,10 +116,11 @@ def predict_dataset(model, dataset: Dataset, batch_size: int = 32) -> tuple[np.n
     y_true_batches: list[np.ndarray] = []
     y_pred_batches: list[np.ndarray] = []
 
-    for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-        y_pred = model(x_batch)
-        y_true_batches.append(y_batch.numpy())
-        y_pred_batches.append(y_pred.numpy())
+    with evaluation_mode(model):
+        for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
+            y_pred = model(x_batch)
+            y_true_batches.append(y_batch.numpy())
+            y_pred_batches.append(y_pred.numpy())
 
     if not y_true_batches:
         return np.array([]), np.array([])

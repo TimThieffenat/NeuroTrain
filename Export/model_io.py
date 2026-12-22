@@ -6,12 +6,14 @@ from typing import Any
 
 import numpy as np
 
+from Cluster.kmeans import KMeans
 from Core.activation import relu, sigmoid, softmax, tanh
 from Core.dropout import Dropout
 from Core.layer import Activation, Layer, Linear
 from Core.model import Model, NeuralNetwork
 from Core.normalization import BatchNorm, LayerNorm, InstanceNorm
 from Core.tensor import Tensor
+from Neighbors.knn import KNeighborsClassifier
 from Tree.decision_tree import DecisionTreeClassifier, TreeNode
 from Tree.random_forest import RandomForestClassifier
 from Tree.regression_tree import RegressionTreeNode, RegressionTreeRegressor
@@ -41,6 +43,9 @@ def _serialize_layer(layer: Layer) -> dict[str, Any]:
         return payload
 
     if isinstance(layer, Activation):
+        if layer.name not in _ACTIVATION_REGISTRY:
+            supported = ", ".join(sorted(_ACTIVATION_REGISTRY))
+            raise ValueError(f"Cannot save activation '{layer.name}'. Supported activations: {supported}")
         return {
             "type": "Activation",
             "name": layer.name,
@@ -429,11 +434,53 @@ def _deserialize_xgboost_model(payload: dict[str, Any]) -> XGBoostClassifier:
     return model
 
 
-def save_model(model: Model, file_path: str | Path) -> Path:
-    """Save a model architecture and weights to JSON.
+def _serialize_knn_model(model: KNeighborsClassifier) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted KNeighborsClassifier")
 
-    The model must expose a ``layers`` attribute compatible with ``Model``.
-    """
+    return {
+        "model_type": "KNeighborsClassifier",
+        "k": model.k,
+        "n_classes": model.n_classes_,
+        "x": model.x_.tolist(),
+        "labels": model.labels_.tolist(),
+    }
+
+
+def _deserialize_knn_model(payload: dict[str, Any]) -> KNeighborsClassifier:
+    model = KNeighborsClassifier(k=payload["k"])
+    model.n_classes_ = payload["n_classes"]
+    model.x_ = np.asarray(payload["x"], dtype=float)
+    model.labels_ = np.asarray(payload["labels"], dtype=int)
+    model._mark_fitted()
+    return model
+
+
+def _serialize_kmeans_model(model: KMeans) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted KMeans")
+
+    return {
+        "model_type": "KMeans",
+        "k": model.k,
+        "max_iter": model.max_iter,
+        "random_state": model.random_state,
+        "inertia": model.inertia_,
+        "history": [centers.tolist() for centers in model.history_],
+    }
+
+
+def _deserialize_kmeans_model(payload: dict[str, Any]) -> KMeans:
+    model = KMeans(k=payload["k"], max_iter=payload["max_iter"], random_state=payload["random_state"])
+    model.inertia_ = payload["inertia"]
+    model.history_ = [np.asarray(centers, dtype=float) for centers in payload["history"]]
+    model.centers_ = model.history_[-1]
+    model._mark_fitted()
+    return model
+
+
+def model_to_dict(model: Model) -> dict[str, Any]:
+    """Describe a model (architecture and weights) with JSON types only."""
 
     if isinstance(model, NeuralNetwork):
         # Dropout is a training-time regularization layer and should not be persisted.
@@ -447,6 +494,16 @@ def save_model(model: Model, file_path: str | Path) -> Path:
             "model_type": "NeuralNetwork",
             "model_class": model.__class__.__name__,
             "layers": layers_payload,
+        }
+    elif isinstance(model, KNeighborsClassifier):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_knn_model(model),
+        }
+    elif isinstance(model, KMeans):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_kmeans_model(model),
         }
     elif isinstance(model, RandomForestClassifier):
         payload = {
@@ -471,6 +528,13 @@ def save_model(model: Model, file_path: str | Path) -> Path:
     else:
         raise ValueError(f"Unsupported model type for serialization: {type(model).__name__}")
 
+    return payload
+
+
+def save_model(model: Model, file_path: str | Path) -> Path:
+    """Save a model architecture and weights to JSON."""
+
+    payload = model_to_dict(model)
     output_path = Path(file_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -478,10 +542,13 @@ def save_model(model: Model, file_path: str | Path) -> Path:
 
 
 def load_model(file_path: str | Path) -> Model:
-    """Load a model from JSON and return a model instance."""
+    """Load a model from JSON and return a model instance, ready to predict."""
 
-    input_path = Path(file_path)
-    payload = json.loads(input_path.read_text(encoding="utf-8"))
+    return model_from_dict(json.loads(Path(file_path).read_text(encoding="utf-8")))
+
+
+def model_from_dict(payload: dict[str, Any]) -> Model:
+    """Rebuild a model described by ``model_to_dict``, ready to predict."""
 
     if payload.get("format") != _FORMAT_VERSION:
         raise ValueError(
@@ -498,7 +565,13 @@ def load_model(file_path: str | Path) -> Model:
         if not isinstance(layers_payload, list):
             raise ValueError("Invalid model JSON: 'layers' must be a list")
         layers = [_deserialize_layer(item) for item in layers_payload]
-        return NeuralNetwork(layers)
+        return NeuralNetwork(layers).eval()
+
+    if model_type == "KNeighborsClassifier":
+        return _deserialize_knn_model(payload)
+
+    if model_type == "KMeans":
+        return _deserialize_kmeans_model(payload)
 
     if model_type == "RandomForestClassifier":
         return _deserialize_random_forest_model(payload)

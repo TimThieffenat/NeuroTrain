@@ -7,6 +7,20 @@ import numpy as np
 from Core.tensor import Tensor
 
 
+def clip_grad_norm(parameters: Iterable[Tensor], max_norm: float) -> float:
+    """Scale the gradients down if their total norm exceeds ``max_norm``.
+
+    Call it between ``backward()`` and ``step()``. Returns the norm before scaling.
+    """
+
+    gradients = [parameter for parameter in parameters if parameter.grad is not None]
+    norm = float(np.sqrt(sum(np.sum(parameter.grad ** 2) for parameter in gradients)))
+    if norm > max_norm:
+        for parameter in gradients:
+            parameter.grad = parameter.grad * (max_norm / norm)
+    return norm
+
+
 class Optimizer(ABC):
     """Base class for all optimizers.
 
@@ -32,6 +46,33 @@ class Optimizer(ABC):
         """Update parameters in place."""
 
         raise NotImplementedError
+
+    def state_dict(self) -> dict:
+        """Everything needed to resume training, ready for JSON."""
+
+        state = {}
+        for name, value in vars(self).items():
+            if name == "parameters":
+                continue
+            if isinstance(value, dict):  # one array per parameter, stored by position
+                arrays = [value.get(id(parameter)) for parameter in self.parameters]
+                value = [None if array is None else array.tolist() for array in arrays]
+            state[name] = value
+        return state
+
+    def load_state_dict(self, state: dict) -> None:
+        """Restore a state returned by ``state_dict``."""
+
+        if state.keys() != vars(self).keys() - {"parameters"}:
+            raise ValueError("The state comes from another kind of optimizer")
+        for name, value in state.items():
+            if isinstance(value, list):
+                value = {
+                    id(parameter): np.asarray(array, dtype=parameter.dtype)
+                    for parameter, array in zip(self.parameters, value)
+                    if array is not None
+                }
+            setattr(self, name, value)
 
     @staticmethod
     def _get_grad(parameter: Tensor) -> np.ndarray | None:

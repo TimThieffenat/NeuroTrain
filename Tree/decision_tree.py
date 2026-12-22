@@ -3,7 +3,7 @@
 import numpy as np
 from typing import Optional
 
-from Core.model import TreeModel
+from Core.model import TreeModel, class_indices
 from Core.tensor import Tensor
 
 
@@ -33,7 +33,7 @@ class DecisionTreeClassifier(TreeModel):
 	criterion : str, default='gini'
 		Splitting criterion: 'gini' or 'entropy'.
 	random_state : int, optional
-		Random seed for reproducibility.
+		Kept for compatibility: building a tree uses no randomness.
 	"""
 
 	def __init__(
@@ -65,14 +65,12 @@ class DecisionTreeClassifier(TreeModel):
 		self.max_split_candidates = max_split_candidates
 		
 		self.random_state = random_state
-		if random_state is not None:
-			np.random.seed(random_state)
 		
 		self.root: Optional[TreeNode] = None
 		self.classes_: Optional[np.ndarray] = None
 		self.n_classes_: int = 0
 
-	def fit(self, x: Tensor, y: Tensor) -> "DecisionTreeClassifier":
+	def fit(self, x: Tensor, y: Tensor, n_classes: Optional[int] = None) -> "DecisionTreeClassifier":
 		"""Fit the decision tree on training data.
 		
 		Parameters
@@ -81,6 +79,8 @@ class DecisionTreeClassifier(TreeModel):
 			Training features of shape (n_samples, n_features)
 		y : Tensor
 			Training targets, one-hot encoded of shape (n_samples, n_classes)
+		n_classes : int, optional
+			Number of classes, when some may be missing from ``y``.
 		
 		Returns
 		-------
@@ -88,18 +88,11 @@ class DecisionTreeClassifier(TreeModel):
 		"""
 		
 		x_data = x.numpy()
-		y_data = y.numpy()
+		labels, found = class_indices(y.numpy())
+		self.n_classes_ = n_classes or found
+		self.classes_ = np.arange(self.n_classes_)
 		
-		# Handle one-hot encoded targets
-		if y_data.ndim == 2 and y_data.shape[1] > 1:
-			class_indices = np.argmax(y_data, axis=1)
-		else:
-			class_indices = y_data.flatten().astype(int)
-		
-		self.classes_ = np.unique(class_indices)
-		self.n_classes_ = len(self.classes_)
-		
-		self.root = self._build_tree(x_data, class_indices, depth=0)
+		self.root = self._build_tree(x_data, labels, depth=0)
 		self._mark_fitted()
 		return self
 

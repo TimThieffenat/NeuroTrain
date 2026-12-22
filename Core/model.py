@@ -1,10 +1,49 @@
 """Model abstractions and neural-network implementation."""
 
 from abc import ABC, abstractmethod
-from typing import Callable, Iterable
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator
+
+import numpy as np
 
 from Core.layer import Activation, Layer
-from Core.tensor import Tensor
+from Core.tensor import Tensor, no_grad
+
+
+def all_layers(model: Any) -> Iterator[Layer]:
+    """Every layer of a model, including those inside ``Sequential`` blocks."""
+
+    for layer in getattr(model, "layers", []):
+        yield layer
+        yield from all_layers(layer)
+
+
+@contextmanager
+def evaluation_mode(model: Any) -> Iterator[None]:
+    """Predict without dropout or gradients, then put every layer back in its mode."""
+
+    modes = [(layer, layer.training) for layer in all_layers(model) if hasattr(layer, "training")]
+    for layer, _ in modes:
+        layer.training = False
+    try:
+        with no_grad():
+            yield
+    finally:
+        for layer, training in modes:
+            layer.training = training
+
+
+def class_indices(y: np.ndarray) -> tuple[np.ndarray, int]:
+    """Turn one-hot or integer targets into class indices and a number of classes."""
+
+    if y.ndim == 2 and y.shape[1] > 1:
+        return np.argmax(y, axis=1), y.shape[1]
+    indices = y.reshape(-1).astype(int)
+    return indices, int(indices.max()) + 1
+
+
+def one_hot(indices: np.ndarray, n_classes: int) -> np.ndarray:
+    return np.eye(n_classes, dtype=np.float32)[indices]
 
 
 class Model(ABC):
@@ -35,10 +74,10 @@ class Model(ABC):
         """Run inference and return predictions."""
 
 
-class TreeModel(Model, ABC):
-    """Base class for tree-based models (Decision Tree, RF, XGBoost-style).
+class Estimator(Model, ABC):
+    """Base class for models trained with ``fit`` (trees, neighbors, clusters).
 
-    This class defines a common non-neural API so every tree estimator can
+    This class defines a common non-neural API so every estimator can
     plug into evaluation and project scripts with a consistent interface.
     """
 
@@ -46,7 +85,7 @@ class TreeModel(Model, ABC):
         self._is_fitted = False
 
     @abstractmethod
-    def fit(self, x: Tensor, y: Tensor) -> "TreeModel":
+    def fit(self, x: Tensor, y: Tensor) -> "Estimator":
         """Train the estimator using input features and targets."""
 
     @abstractmethod
@@ -78,6 +117,9 @@ class TreeModel(Model, ABC):
         """Mark estimator as trained (to be called by subclasses)."""
 
         self._is_fitted = True
+
+
+TreeModel = Estimator
 
 
 class NeuralNetwork(Model, Layer):
@@ -129,7 +171,8 @@ class NeuralNetwork(Model, Layer):
         """Inference with dropout disabled."""
 
         self.eval()
-        return self(x)
+        with no_grad():
+            return self(x)
 
 
 # Backward-compatible alias during transition.

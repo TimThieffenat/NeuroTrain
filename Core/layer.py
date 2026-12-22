@@ -79,6 +79,13 @@ class Sequential(Layer):
             output = layer(output)
         return output
 
+    def set_training_mode(self, training: bool) -> None:
+        """Pass the training or inference mode on to the layers that use it."""
+
+        for layer in self.layers:
+            if hasattr(layer, "set_training_mode"):
+                layer.set_training_mode(training)
+
     def parameters(self) -> list[Tensor]:
         params: list[Tensor] = []
         for layer in self.layers:

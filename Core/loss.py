@@ -2,7 +2,17 @@
 """
 
 import numpy as np
+from Core.activation import log_sigmoid, log_softmax
 from Core.tensor import Tensor
+
+
+def _check_shapes(y_true: Tensor, y_pred: Tensor) -> None:
+	"""NumPy would silently compare every target with every prediction."""
+
+	if np.shape(y_true) != np.shape(y_pred):
+		raise ValueError(
+			f"y_true and y_pred must have the same shape, got {np.shape(y_true)} and {np.shape(y_pred)}"
+		)
 
 
 def compute_class_weights(y_true: Tensor | np.ndarray, method: str = "balanced") -> np.ndarray:
@@ -18,6 +28,7 @@ def compute_class_weights(y_true: Tensor | np.ndarray, method: str = "balanced")
 		  Automatically accounts for class imbalance
 		- "inverse_freq": weight = 1 / frequency
 		  Simpler, inversely proportional to class frequency
+		A class without any sample gets a weight of 0.
 	
 	Returns
 	-------
@@ -29,7 +40,7 @@ def compute_class_weights(y_true: Tensor | np.ndarray, method: str = "balanced")
 	>>> y = Tensor([[1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
 	>>> weights = compute_class_weights(y)
 	>>> weights
-	array([0.5, 1.0, 2.0])  # Class 0 oversampled, class 2 undersampled
+	array([0.667, 1.333, 1.333])  # The frequent class 0 weighs less
 	"""
 	
 	if isinstance(y_true, Tensor):
@@ -46,14 +57,14 @@ def compute_class_weights(y_true: Tensor | np.ndarray, method: str = "balanced")
 	if method == "balanced":
 		# weight = total / (n_classes * count_per_class)
 		# This ensures equal total weight per class
-		weights = n_samples / (n_classes * class_counts + 1e-10)
+		weights = n_samples / (n_classes * np.maximum(class_counts, 1e-10))
 	elif method == "inverse_freq":
 		# weight = 1 / frequency
-		weights = 1.0 / (class_counts + 1e-10)
+		weights = 1.0 / np.maximum(class_counts, 1e-10)
 	else:
 		raise ValueError(f"Unknown method: {method}. Use 'balanced' or 'inverse_freq'")
 	
-	return weights.astype(np.float32)
+	return np.where(class_counts > 0, weights, 0.0).astype(np.float32)
 
 def mse_loss(y_true: Tensor, y_pred: Tensor) -> Tensor:
 	"""Mean squared error.
@@ -61,8 +72,22 @@ def mse_loss(y_true: Tensor, y_pred: Tensor) -> Tensor:
 	This is the classic regression loss
 	"""
 
+	_check_shapes(y_true, y_pred)
 	diff = y_pred - y_true
 	return (diff * diff).mean()
+
+
+def huber_loss(y_true: Tensor, y_pred: Tensor, delta: float = 1.0) -> Tensor:
+	"""Quadratic for errors below ``delta``, linear above.
+
+	One huge error cannot upset the whole network, which keeps
+	reinforcement learning stable.
+	"""
+
+	_check_shapes(y_true, y_pred)
+	error = (y_pred - y_true).abs()
+	quadratic = error.clip(max_value=delta)
+	return (0.5 * quadratic * quadratic + delta * (error - quadratic)).mean()
 
 
 def mae_loss(y_true: Tensor, y_pred: Tensor) -> Tensor:
@@ -71,6 +96,7 @@ def mae_loss(y_true: Tensor, y_pred: Tensor) -> Tensor:
 	This loss is less sensitive to large outliers than MSE.
 	"""
 
+	_check_shapes(y_true, y_pred)
 	return (y_pred - y_true).abs().mean()
 
 
@@ -78,12 +104,18 @@ def binary_cross_entropy(y_true: Tensor, y_pred: Tensor, eps: float = 1e-7) -> T
 	"""Binary cross-entropy for targets in ``{0, 1}``.
 
 	``y_pred`` is expected to contain probabilities between 0 and 1. The
-	``eps`` value avoids ``log(0)``.
+	``eps`` value avoids ``log(0)``. When they come straight from ``sigmoid``,
+	its input is used instead: the loss is exact and ``eps`` is not needed.
 	"""
 
-	true_tensor = y_true
-	pred_tensor = y_pred.clip(eps, 1.0 - eps)
-	loss = -(true_tensor * pred_tensor.log() + (1.0 - true_tensor) * (1.0 - pred_tensor).log())
+	_check_shapes(y_true, y_pred)
+	logits = getattr(y_pred, "_logits", None)
+	if logits is not None and y_pred._op == "sigmoid":
+		log_true, log_false = log_sigmoid(logits), log_sigmoid(-logits)
+	else:
+		pred_tensor = y_pred.clip(eps, 1.0 - eps)
+		log_true, log_false = pred_tensor.log(), (1.0 - pred_tensor).log()
+	loss = -(y_true * log_true + (1.0 - y_true) * log_false)
 	return loss.mean()
 
 
@@ -105,15 +137,17 @@ def categorical_cross_entropy(
 	y_pred : Tensor
 		Predicted probabilities
 	eps : float
-		Small value to avoid log(0)
+		Small value to avoid log(0). Not needed when ``y_pred`` comes straight
+		from ``softmax``: its input is used instead, and the loss is exact.
 	class_weights : np.ndarray, optional
 		Weights per class of shape (n_classes,). If provided, loss is weighted
 		to account for class imbalance. Computed via compute_class_weights().
 	"""
 	
-	true_tensor = y_true
-	pred_tensor = y_pred.clip(eps, 1.0 - eps)
-	per_sample = -(true_tensor * pred_tensor.log()).sum(axis=-1)
+	_check_shapes(y_true, y_pred)
+	logits = getattr(y_pred, "_logits", None)
+	log_probs = log_softmax(logits) if logits is not None and y_pred._op == "softmax" else y_pred.clip(eps, 1.0 - eps).log()
+	per_sample = -(y_true * log_probs).sum(axis=-1)
 	
 	if class_weights is not None:
 		# Get class index for each sample (argmax of one-hot)

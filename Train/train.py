@@ -1,12 +1,43 @@
 """Training loop utilities with autograd support."""
 
+import json
 from typing import Callable
 from pathlib import Path
 
 import numpy as np
 
+from Core.model import all_layers
+from Core.normalization import BatchNorm
+from Core.tensor import no_grad
 from Data.dataset import Dataset
 from Evaluation.metrics import accuracy, precision_recall_f1, balanced_accuracy
+from Export.model_io import save_model
+from Train.tracking import EarlyStopping, save_history
+
+_CLASSIFICATION_METRICS = ("accuracy", "precision", "recall", "f1", "balanced_accuracy")
+
+
+def _get_state(model) -> list[np.ndarray]:
+    """Copy of the weights and of the statistics learned by BatchNorm."""
+
+    arrays = [parameter.data for parameter in model.parameters()]
+    for layer in all_layers(model):
+        if isinstance(layer, BatchNorm):
+            arrays += [layer.running_mean, layer.running_var]
+    return [np.array(array, copy=True) for array in arrays]
+
+
+def _set_state(model, state: list[np.ndarray]) -> None:
+    current = _get_state(model)
+    if [array.shape for array in current] != [array.shape for array in state]:
+        raise ValueError("The saved weights do not match this model")
+
+    remaining = iter(state)
+    for parameter in model.parameters():
+        parameter.data[...] = next(remaining)
+    for layer in all_layers(model):
+        if isinstance(layer, BatchNorm):
+            layer.running_mean, layer.running_var = next(remaining).copy(), next(remaining).copy()
 
 
 class NeuralNetworkTrainer:
@@ -33,6 +64,7 @@ class NeuralNetworkTrainer:
         self.class_weights = class_weights
         self.history: list[dict[str, float]] = []
         self.metrics_history: dict[str, list[float]] = {}
+        self._loaded_history: list[dict[str, float]] = []
 
     def _call_loss_fn(self, y_true, y_pred):
         """Call loss function with class_weights if supported."""
@@ -57,35 +89,55 @@ class NeuralNetworkTrainer:
         min_delta: float = 0.0,
         restore_best_weights: bool = True,
         save_metrics: list[str] | None = None,
+        monitor: str = "val_loss",
+        mode: str = "min",
+        score_fn: Callable | None = None,
+        history_path: str | Path | None = None,
+        best_model_path: str | Path | None = None,
     ) -> list[dict[str, float]]:
         """Run training and return per-epoch loss history.
 
-        When ``early_stopping`` is enabled, training stops when validation loss
+        ``monitor`` is the metric that defines the best epoch, and ``mode`` says
+        whether it should go down (``"min"``) or up (``"max"``). To follow
+        something else than a loss, such as the score of a game, pass
+        ``score_fn(model)`` and use ``monitor="score", mode="max"``.
+
+        When ``early_stopping`` is enabled, training stops when that metric
         does not improve by at least ``min_delta`` for ``patience`` consecutive
-        epochs. If ``restore_best_weights`` is True, model parameters are reset
-        to the best validation-loss checkpoint before returning.
+        epochs. If ``restore_best_weights`` is True, the model goes back to its
+        best epoch before returning. Training always stops on an invalid loss.
+
+        ``history_path`` and ``best_model_path`` are JSON files updated during
+        training. After ``load_checkpoint``, epochs continue the loaded history.
         """
 
-        if patience < 1:
-            raise ValueError("patience must be >= 1")
-        if min_delta < 0:
-            raise ValueError("min_delta must be >= 0")
-
+        stopper = EarlyStopping(patience=patience, min_delta=min_delta, mode=mode)
         tracked_metrics = list(save_metrics or ["train_loss", "val_loss"])
-        self.metrics_history = {metric_name: [] for metric_name in tracked_metrics}
-        history: list[dict[str, float]] = []
-        best_val_loss = float("inf")
-        best_params: list[np.ndarray] | None = None
-        epochs_without_improvement = 0
+        if score_fn is not None and "score" not in tracked_metrics:
+            tracked_metrics.append("score")
+        if monitor not in tracked_metrics:
+            tracked_metrics.append(monitor)
+        supported = {f"{split}_{name}" for split in ("train", "val") for name in ("loss", *_CLASSIFICATION_METRICS)}
+        if score_fn is not None:
+            supported.add("score")
+        unknown = [name for name in tracked_metrics if name not in supported]
+        if unknown:
+            raise ValueError(f"Unknown metric(s): {unknown}. Supported metrics: {sorted(supported)}")
 
-        def snapshot_parameters() -> list[np.ndarray]:
-            return [np.array(param.data, copy=True) for param in self.model.parameters()]
+        history: list[dict[str, float]] = self._loaded_history
+        self._loaded_history = []
+        self.metrics_history = {
+            name: [row[name] for row in history if name in row] for name in tracked_metrics
+        }
+        # When resuming, an epoch must beat the best of the loaded history.
+        for row in history:
+            if monitor in row:
+                stopper.update(row[monitor])
+        best_state: list[np.ndarray] | None = None
+        first_epoch = len(history) + 1
+        last_epoch = len(history) + epochs
 
-        def restore_parameters(params_snapshot: list[np.ndarray]) -> None:
-            for param, saved in zip(self.model.parameters(), params_snapshot):
-                param.data[...] = saved
-
-        for epoch in range(1, epochs + 1):
+        for epoch in range(first_epoch, last_epoch + 1):
             train_losses: list[float] = []
             self.model.train()  # Enable dropout during training
 
@@ -93,6 +145,8 @@ class NeuralNetworkTrainer:
                 y_pred = self.model(x_batch)
                 loss = self._call_loss_fn(y_batch, y_pred)
                 train_losses.append(float(loss.numpy()))
+                if not np.isfinite(train_losses[-1]):
+                    break
 
                 if self.optimizer is not None:
                     self.optimizer.zero_grad()
@@ -102,6 +156,7 @@ class NeuralNetworkTrainer:
             train_loss = float(np.mean(train_losses)) if train_losses else float("nan")
             self.model.eval()  # Disable dropout during validation
             val_loss = self.evaluate_loss(val_dataset, batch_size=batch_size)
+            diverged = not np.isfinite(train_loss) and bool(train_losses)
 
             epoch_metrics: dict[str, float] = {"epoch": float(epoch)}
             full_metrics = {
@@ -114,6 +169,9 @@ class NeuralNetworkTrainer:
                     requested=tracked_metrics,
                 ),
             }
+            if score_fn is not None:
+                with no_grad():
+                    full_metrics["score"] = float(score_fn(self.model))
 
             for metric_name, metric_value in full_metrics.items():
                 if metric_name in tracked_metrics:
@@ -121,6 +179,8 @@ class NeuralNetworkTrainer:
                     self.metrics_history[metric_name].append(metric_value)
 
             history.append(epoch_metrics)
+            if history_path is not None:
+                save_history(history, history_path)
 
             if verbose:
                 metric_chunks: list[str] = []
@@ -129,39 +189,68 @@ class NeuralNetworkTrainer:
                         metric_chunks.append(f"{metric_name}: {epoch_metrics[metric_name]:.6f}")
                 if not metric_chunks:
                     metric_chunks = [f"train_loss: {train_loss:.6f}", f"val_loss: {val_loss:.6f}"]
-                print(f"Epoch {epoch}/{epochs} - " + " - ".join(metric_chunks))
+                print(f"Epoch {epoch}/{last_epoch} - " + " - ".join(metric_chunks))
 
-            improved = val_loss < (best_val_loss - min_delta)
-            if improved:
-                best_val_loss = val_loss
-                best_params = snapshot_parameters()
-                epochs_without_improvement = 0
-            else:
-                epochs_without_improvement += 1
+            if diverged:
+                print(f"Stopped at epoch {epoch}: the loss is no longer a number. Try a lower learning rate.")
+                break
 
-            if early_stopping and epochs_without_improvement >= patience:
+            if stopper.update(full_metrics[monitor]):
+                best_state = _get_state(self.model)
+                if best_model_path is not None:
+                    save_model(self.model, best_model_path)
+
+            if early_stopping and stopper.should_stop:
                 if verbose:
                     print(
                         f"Early stopping at epoch {epoch} "
-                        f"(best_val_loss={best_val_loss:.6f})"
+                        f"(best_{monitor}={stopper.best:.6f})"
                     )
                 break
 
-        if restore_best_weights and best_params is not None:
-            restore_parameters(best_params)
+        if restore_best_weights and best_state is not None:
+            _set_state(self.model, best_state)
 
         self.history = history
         return history
+
+    def save_checkpoint(self, file_path: str | Path) -> Path:
+        """Save the weights, the optimizer and the history, to resume training later.
+
+        Use ``restore_best_weights=False`` in ``train`` to continue exactly
+        where training stopped.
+        """
+
+        payload = {
+            "state": [array.tolist() for array in _get_state(self.model)],
+            "optimizer": None if self.optimizer is None else self.optimizer.state_dict(),
+            "history": self.history,
+        }
+        output_path = Path(file_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(payload), encoding="utf-8")
+        return output_path
+
+    def load_checkpoint(self, file_path: str | Path) -> None:
+        """Restore a checkpoint into a model and an optimizer built the same way."""
+
+        payload = json.loads(Path(file_path).read_text(encoding="utf-8"))
+        _set_state(self.model, [np.asarray(array, dtype=float) for array in payload["state"]])
+        if self.optimizer is not None and payload["optimizer"] is not None:
+            self.optimizer.load_state_dict(payload["optimizer"])
+        self.history = payload["history"]
+        self._loaded_history = list(self.history)
 
     def _predict_dataset(self, dataset: Dataset, batch_size: int) -> tuple[np.ndarray, np.ndarray]:
         y_true_batches: list[np.ndarray] = []
         y_pred_batches: list[np.ndarray] = []
         self.model.eval()  # Disable dropout during prediction
 
-        for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-            y_pred = self.model(x_batch)
-            y_true_batches.append(y_batch.numpy())
-            y_pred_batches.append(y_pred.numpy())
+        with no_grad():
+            for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
+                y_pred = self.model(x_batch)
+                y_true_batches.append(y_batch.numpy())
+                y_pred_batches.append(y_pred.numpy())
 
         if not y_true_batches:
             return np.array([]), np.array([])
@@ -200,7 +289,7 @@ class NeuralNetworkTrainer:
         batch_size: int,
         requested: list[str],
     ) -> dict[str, float]:
-        supported = {"accuracy", "precision", "recall", "f1", "balanced_accuracy"}
+        supported = _CLASSIFICATION_METRICS
         need_train = any(name.startswith("train_") and name[6:] in supported for name in requested)
         need_val = any(name.startswith("val_") and name[4:] in supported for name in requested)
 
@@ -267,10 +356,11 @@ class NeuralNetworkTrainer:
 
         losses: list[float] = []
         self.model.eval()  # Disable dropout during evaluation
-        for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-            y_pred = self.model(x_batch)
-            loss = self._call_loss_fn(y_batch, y_pred)
-            losses.append(float(loss.numpy()))
+        with no_grad():
+            for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
+                y_pred = self.model(x_batch)
+                loss = self._call_loss_fn(y_batch, y_pred)
+                losses.append(float(loss.numpy()))
 
         if not losses:
             return float("nan")
@@ -297,8 +387,9 @@ def train(
     restore_best_weights: bool = True,
     save_metrics: list[str] | None = None,
     class_weights: np.ndarray | None = None,
+    **options,
 ) -> list[dict[str, float]]:
-    """High-level training helper using the NeuralNetworkTrainer class."""
+    """High-level training helper. ``options`` go to ``NeuralNetworkTrainer.train``."""
 
     trainer = NeuralNetworkTrainer(model=model, loss_fn=loss_fn, optimizer=optimizer, class_weights=class_weights)
     return trainer.train(
@@ -313,6 +404,7 @@ def train(
         min_delta=min_delta,
         restore_best_weights=restore_best_weights,
         save_metrics=save_metrics,
+        **options,
     )
 
 

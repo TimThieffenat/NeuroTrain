@@ -29,7 +29,7 @@ class Dropout(Layer):
 		
 		self.p = p
 		self.training = True  # Default to training mode
-		self.mask = None  # Store mask for backprop
+		self.mask = None  # Mask of the latest call
 	
 	def set_training_mode(self, training: bool) -> None:
 		"""Set dropout to training or inference mode.
@@ -70,11 +70,12 @@ class Dropout(Layer):
 		
 		# Generate binary mask: 1 with probability (1-p), 0 with probability p
 		keep_prob = 1.0 - self.p
-		self.mask = np.random.binomial(1, keep_prob, size=x.shape)
+		mask = np.random.binomial(1, keep_prob, size=x.shape)
+		self.mask = mask
 		
 		# Apply mask and scale by 1/keep_prob (inverted dropout)
 		scale = 1.0 / keep_prob
-		dropped_data = x.data * self.mask * scale
+		dropped_data = x.data * mask * scale
 		
 		# Create output tensor with backprop support
 		out = Tensor(
@@ -90,9 +91,7 @@ class Dropout(Layer):
 				return
 			
 			# Backprop: apply same mask and scaling
-			if x.grad is None:
-				x.grad = np.zeros_like(x.data)
-			x.grad += out.grad * self.mask * scale
+			x._accumulate_grad(out.grad * mask * scale)
 		
 		out._backward = _backward
 		return out

@@ -37,7 +37,7 @@ class RegressionTreeRegressor(TreeModel):
 	l2_regularization : float, default=0.0
 		Shrinks leaf values toward zero by dividing the target mean by 1 + lambda.
 	random_state : int, optional
-		Random seed for reproducibility.
+		Kept for compatibility: building a tree uses no randomness.
 	"""
 
 	def __init__(
@@ -68,8 +68,6 @@ class RegressionTreeRegressor(TreeModel):
 		self.max_split_candidates = max_split_candidates
 		self.l2_regularization = l2_regularization
 		self.random_state = random_state
-		if random_state is not None:
-			np.random.seed(random_state)
 
 		self.root: Optional[RegressionTreeNode] = None
 

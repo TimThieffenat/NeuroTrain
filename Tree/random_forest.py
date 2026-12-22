@@ -3,7 +3,7 @@
 import numpy as np
 from typing import Optional
 
-from Core.model import TreeModel
+from Core.model import TreeModel, class_indices
 from Core.tensor import Tensor
 from Tree.decision_tree import DecisionTreeClassifier
 
@@ -61,9 +61,6 @@ class RandomForestClassifier(TreeModel):
 		self.random_state = random_state
 		self.bootstrap = bootstrap
 		
-		if random_state is not None:
-			np.random.seed(random_state)
-		
 		self.trees: list[DecisionTreeClassifier] = []
 		self.feature_indices_per_tree: list[np.ndarray] = []
 		self.classes_: Optional[np.ndarray] = None
@@ -85,16 +82,13 @@ class RandomForestClassifier(TreeModel):
 		"""
 		
 		x_data = x.numpy()
-		y_data = y.numpy()
+		labels, self.n_classes_ = class_indices(y.numpy())
+		self.classes_ = np.arange(self.n_classes_)
+		self.trees = []
+		self.feature_indices_per_tree = []
 		
-		# Handle one-hot encoded targets
-		if y_data.ndim == 2 and y_data.shape[1] > 1:
-			class_indices = np.argmax(y_data, axis=1)
-		else:
-			class_indices = y_data.flatten().astype(int)
-		
-		self.classes_ = np.unique(class_indices)
-		self.n_classes_ = len(self.classes_)
+		# Without a seed, the forest follows np.random.seed like the rest of the library.
+		rng = np.random if self.random_state is None else np.random.RandomState(self.random_state)
 		
 		n_samples, n_features = x_data.shape
 		
@@ -114,15 +108,15 @@ class RandomForestClassifier(TreeModel):
 			print(f"Training tree {tree_idx + 1}/{self.n_trees}...")
 			# Bootstrap sampling
 			if self.bootstrap:
-				sample_indices = np.random.choice(n_samples, size=n_samples, replace=True)
+				sample_indices = rng.choice(n_samples, size=n_samples, replace=True)
 			else:
 				sample_indices = np.arange(n_samples)
 			
 			x_boot = x_data[sample_indices]
-			y_boot = class_indices[sample_indices]
+			y_boot = labels[sample_indices]
 			
 			# Random feature selection
-			feature_indices = np.random.choice(n_features, size=n_features_per_tree, replace=False)
+			feature_indices = rng.choice(n_features, size=n_features_per_tree, replace=False)
 			x_boot_subset = x_boot[:, feature_indices]
 			
 			# Train tree on bootstrap sample with feature subset
@@ -135,7 +129,7 @@ class RandomForestClassifier(TreeModel):
 				max_split_candidates=self.max_split_candidates,
 				random_state=self.random_state,
 			)
-			tree.fit(Tensor(x_boot_subset), Tensor(y_boot.reshape(-1, 1).astype(np.float32)))
+			tree.fit(Tensor(x_boot_subset), Tensor(y_boot.reshape(-1, 1)), n_classes=self.n_classes_)
 			
 			self.trees.append(tree)
 			self.feature_indices_per_tree.append(feature_indices)

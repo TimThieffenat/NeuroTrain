@@ -34,6 +34,7 @@ def sigmoid(self) -> "Tensor":
         sig[negative_mask] = exp_x / (1.0 + exp_x)
 
         out = Tensor(sig, copy=False, requires_grad=self.requires_grad, _children=(self,), _op="sigmoid")
+        out._logits = self  # lets binary_cross_entropy stay exact when sig is 0 or 1
 
         def _backward() -> None:
             if out.grad is None or not self.requires_grad:
@@ -70,6 +71,8 @@ def softmax(x: Tensor, axis: int = -1) -> Tensor:
         _children=(x,),
         _op="softmax",
     )
+    if axis in (-1, x.ndim - 1):
+        out._logits = x  # lets categorical_cross_entropy stay exact when a probability is 0
 
     def _backward() -> None:
         if out.grad is None or not x.requires_grad:
@@ -78,6 +81,34 @@ def softmax(x: Tensor, axis: int = -1) -> Tensor:
         # Jacobian-vector product for softmax without building full Jacobian.
         dot = np.sum(out.grad * probs, axis=axis, keepdims=True)
         x._accumulate_grad(probs * (out.grad - dot))
+
+    out._backward = _backward
+    return out
+
+
+def log_softmax(x: Tensor) -> Tensor:
+    """Return ``log(softmax(x))`` along the last axis, exact even for tiny probabilities."""
+
+    shifted = x.data - np.max(x.data, axis=-1, keepdims=True)
+    log_probs = shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+
+    out = Tensor(log_probs, copy=False, requires_grad=x.requires_grad, _children=(x,), _op="log_softmax")
+
+    def _backward() -> None:
+        x._accumulate_grad(out.grad - np.exp(log_probs) * np.sum(out.grad, axis=-1, keepdims=True))
+
+    out._backward = _backward
+    return out
+
+
+def log_sigmoid(x: Tensor) -> Tensor:
+    """Return ``log(sigmoid(x))``, exact even for tiny probabilities."""
+
+    out = Tensor(-np.logaddexp(0.0, -x.data), copy=False, requires_grad=x.requires_grad, _children=(x,), _op="log_sigmoid")
+
+    def _backward() -> None:
+        # The derivative is sigmoid(-x).
+        x._accumulate_grad(out.grad * np.exp(-np.logaddexp(0.0, x.data)))
 
     out._backward = _backward
     return out

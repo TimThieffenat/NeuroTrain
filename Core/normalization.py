@@ -23,6 +23,12 @@ class BatchNorm(Layer):
 
 		self.running_mean = np.zeros(num_features)
 		self.running_var = np.ones(num_features)
+		self.training = True
+
+	def set_training_mode(self, training: bool) -> None:
+		"""Use the batch statistics (training) or the learned ones (inference)."""
+
+		self.training = training
 
 	def forward(self, x: Tensor) -> Tensor:
 		"""Normalize and scale/shift the input.
@@ -37,11 +43,14 @@ class BatchNorm(Layer):
 				f"got {x.shape[-1]}"
 			)
 
-		batch_mean = np.mean(x.data, axis=0, keepdims=True)
-		batch_var = np.var(x.data, axis=0, keepdims=True)
-
-		self.running_mean = self.momentum * self.running_mean + (1.0 - self.momentum) * batch_mean.squeeze()
-		self.running_var = self.momentum * self.running_var + (1.0 - self.momentum) * batch_var.squeeze()
+		training = self.training
+		if training:
+			batch_mean = np.mean(x.data, axis=0, keepdims=True)
+			batch_var = np.var(x.data, axis=0, keepdims=True)
+			self.running_mean = self.momentum * self.running_mean + (1.0 - self.momentum) * batch_mean[0]
+			self.running_var = self.momentum * self.running_var + (1.0 - self.momentum) * batch_var[0]
+		else:
+			batch_mean, batch_var = self.running_mean, self.running_var
 
 		x_normalized = (x.data - batch_mean) / np.sqrt(batch_var + self.eps)
 
@@ -68,7 +77,10 @@ class BatchNorm(Layer):
 				beta_grad = np.sum(out.grad, axis=0)
 				self.beta._accumulate_grad(beta_grad)
 
-			if x.requires_grad:
+			if x.requires_grad and not training:
+				# The learned statistics are constants.
+				x._accumulate_grad(out.grad * self.gamma.data / np.sqrt(batch_var + self.eps))
+			elif x.requires_grad:
 				dL_dx_normalized = out.grad * self.gamma.data
 				dvar = np.sum(
 					dL_dx_normalized * (x.data - batch_mean) * -0.5 * (batch_var + self.eps) ** -1.5,
@@ -226,16 +238,14 @@ class InstanceNorm(Layer):
 				if x.ndim == 2:
 					gamma_grad = np.sum(out.grad * x_normalized, axis=0)
 				else:
-					gamma_grad = np.sum(out.grad * x_normalized, axis=tuple(range(out.grad.ndim)))
-					gamma_grad = np.reshape(gamma_grad, self.gamma.shape)
+					gamma_grad = np.sum(out.grad * x_normalized, axis=(0, *axes_to_reduce))
 				self.gamma._accumulate_grad(gamma_grad)
 
 			if self.beta.requires_grad:
 				if x.ndim == 2:
 					beta_grad = np.sum(out.grad, axis=0)
 				else:
-					beta_grad = np.sum(out.grad, axis=tuple(range(out.grad.ndim)))
-					beta_grad = np.reshape(beta_grad, self.beta.shape)
+					beta_grad = np.sum(out.grad, axis=(0, *axes_to_reduce))
 				self.beta._accumulate_grad(beta_grad)
 
 			if x.requires_grad:

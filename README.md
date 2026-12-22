@@ -30,7 +30,7 @@ python -m pytest -q
 Run a single test file:
 
 ```bash
-python -m pytest tests/test_optimizers.py -q
+python -m pytest Tests/test_optimizers.py -q
 ```
 
 ## Quick Start
@@ -40,12 +40,14 @@ Example: tiny regression training with MLP + autograd.
 ```python
 import numpy as np
 
+from Core.activation import relu
+from Core.layer import Linear
 from Core.loss import mse_loss
+from Core.model import NeuralNetwork
 from Core.optimizer import SGD
 from Core.tensor import Tensor
 from Data.dataset import Dataset, train_val_split
 from Evaluation.eval import eval
-from Project.mlp import MLP
 from Train.train import Trainer
 
 # Fake data: y = 2*x0 - x1
@@ -58,7 +60,7 @@ dataset = Dataset(x, y)
 
 train_ds, val_ds = train_val_split(dataset, val_ratio=0.2)
 
-model = MLP([2, 8, 1])
+model = NeuralNetwork([Linear(2, 8)]).add(relu).add(Linear(8, 1))
 optimizer = SGD(model.parameters(), lr=0.01)
 trainer = Trainer(model=model, loss_fn=mse_loss, optimizer=optimizer)
 
@@ -75,12 +77,63 @@ metrics = eval(model=model, dataset=val_ds, metrics=["mse", "rmse", "mae", "r2"]
 print(metrics)
 ```
 
+## Follow A Training Run
+
+```python
+history = trainer.train(
+		train_dataset=train_ds,
+		val_dataset=val_ds,
+		epochs=100,
+		early_stopping=True,
+		patience=10,
+		history_path="history.json",      # loss of every epoch
+		best_model_path="best.json",      # best model so far
+)
+
+trainer.save_checkpoint("checkpoint.json")  # weights, optimizer and history
+trainer.load_checkpoint("checkpoint.json")  # then call train() again to continue
+```
+
+To follow the score of a game instead of the loss, pass `score_fn=my_score, monitor="score", mode="max"`, where `my_score(model)` returns a number.
+
+In a hand-written loop, such as reinforcement learning, use the pieces directly:
+
+```python
+from Core.loss import huber_loss
+from Core.optimizer import clip_grad_norm
+from Core.tensor import no_grad
+from Train.tracking import EarlyStopping, save_history
+
+with no_grad():                                # faster when only playing
+		action = model(state).numpy().argmax()
+
+loss = huber_loss(target, prediction)          # one huge error cannot upset the network
+loss.backward()
+clip_grad_norm(model.parameters(), 1.0)        # between backward() and step()
+optimizer.step()
+```
+
+## Classic Algorithms
+
+```python
+from Cluster.kmeans import KMeans
+from Neighbors.knn import KNeighborsClassifier
+
+knn = KNeighborsClassifier(k=5).fit(x, y)
+knn.predict(new_x)
+knn.neighbors(new_x)                 # which samples voted
+
+groups = KMeans(k=3, random_state=0).fit(x)
+groups.predict(x)
+groups.history_                      # centers at every step
+```
+
 ## Current Scope
 
 Implemented:
 
 - Tensor operations
-- Basi AutoGrad
+- Basic AutoGrad
 - Linear layers
 - Activations
 - Common losses
@@ -93,6 +146,11 @@ Implemented:
 - Class Weigth
 - Tree
 - RandomForest
+- Gradient Boosting (simplified XGBoost)
+- K-Nearest Neighbors
+- K-Means
+- Early Stopping, Training History, Checkpoints
+- Gradient Clipping
 
 Not implemented yet:
 
@@ -106,4 +164,3 @@ Not implemented yet:
 - K-Split Validation
 - Data Agmentation
 - PostProcess
-- XGBoost

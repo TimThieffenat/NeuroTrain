@@ -1,8 +1,25 @@
 """Tensor class with minimal autograd support for educational projects."""
 
-from typing import Any, Iterable
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
+
+
+_grad_enabled = True
+
+
+@contextmanager
+def no_grad() -> Iterator[None]:
+    """Compute without recording the graph: faster when only playing or predicting."""
+
+    global _grad_enabled
+    previous = _grad_enabled
+    _grad_enabled = False
+    try:
+        yield
+    finally:
+        _grad_enabled = previous
 
 
 def _unbroadcast_grad(grad: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
@@ -42,12 +59,23 @@ class Tensor:
             array = np.asarray(source, dtype=dtype)
 
         self.data = array
-        self.requires_grad = requires_grad
+        # Tensors created directly (parameters) keep the flag, results of operations lose it.
+        self.requires_grad = requires_grad and (_grad_enabled or not _children)
         self.grad: np.ndarray | None = None
 
-        self._prev = set(_children)
+        self._prev = _children if self.requires_grad else ()
         self._op = _op
-        self._backward = lambda: None
+        self._backward_fn = None
+
+    @property
+    def _backward(self) -> Callable[[], None] | None:
+        return self._backward_fn
+
+    @_backward.setter
+    def _backward(self, function: Callable[[], None]) -> None:
+        # Without gradients, dropping the closure frees the tensor right away.
+        if self.requires_grad:
+            self._backward_fn = function
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -109,20 +137,28 @@ class Tensor:
         topo: list[Tensor] = []
         visited: set[int] = set()
 
-        def build(node: Tensor) -> None:
-            node_id = id(node)
-            if node_id in visited:
-                return
-            visited.add(node_id)
-            for child in node._prev:
-                build(child)
-            topo.append(node)
+        # A loop instead of recursion: long graphs would hit Python's recursion limit.
+        stack: list[tuple[Tensor, bool]] = [(self, False)]
+        while stack:
+            node, children_done = stack.pop()
+            if children_done:
+                topo.append(node)
+                continue
+            if id(node) in visited:
+                continue
+            visited.add(id(node))
+            stack.append((node, True))
+            stack.extend((child, False) for child in reversed(node._prev))
 
-        build(self)
+        # Only leaves accumulate gradients from one call to the next.
+        for node in topo:
+            if node._prev:
+                node.grad = None
         self.grad = grad_array
 
         for node in reversed(topo):
-            node._backward()
+            if node._backward_fn is not None:
+                node._backward_fn()
 
     def _accumulate_grad(self, grad: np.ndarray) -> None:
         if not self.requires_grad:
