@@ -8,6 +8,7 @@ import numpy as np
 
 from Core.model import all_layers
 from Core.normalization import BatchNorm
+from Core.optimizer import cosine_decay
 from Core.tensor import no_grad
 from Data.dataset import Dataset
 from Evaluation.metrics import accuracy, precision_recall_f1, balanced_accuracy
@@ -94,6 +95,7 @@ class NeuralNetworkTrainer:
         score_fn: Callable | None = None,
         history_path: str | Path | None = None,
         best_model_path: str | Path | None = None,
+        final_lr: float | None = None,
     ) -> list[dict[str, float]]:
         """Run training and return per-epoch loss history.
 
@@ -106,6 +108,9 @@ class NeuralNetworkTrainer:
         does not improve by at least ``min_delta`` for ``patience`` consecutive
         epochs. If ``restore_best_weights`` is True, the model goes back to its
         best epoch before returning. Training always stops on an invalid loss.
+
+        ``final_lr`` lowers the learning rate smoothly, from its current value to
+        this one at the last epoch.
 
         ``history_path`` and ``best_model_path`` are JSON files updated during
         training. After ``load_checkpoint``, epochs continue the loaded history.
@@ -135,10 +140,15 @@ class NeuralNetworkTrainer:
                 stopper.update(row[monitor])
         best_state: list[np.ndarray] | None = None
         first_epoch = len(history) + 1
+        first_lr = getattr(self.optimizer, "lr", None)
+        if final_lr is not None and first_lr is None:
+            raise ValueError("final_lr needs an optimizer with a learning rate")
         last_epoch = len(history) + epochs
 
         for epoch in range(first_epoch, last_epoch + 1):
             train_losses: list[float] = []
+            if final_lr is not None:
+                self.optimizer.lr = cosine_decay(epoch - first_epoch, epochs - 1, first_lr, final_lr)
             self.model.train()  # Enable dropout during training
 
             for x_batch, y_batch in train_dataset.batches(batch_size=batch_size, shuffle=shuffle):
@@ -159,6 +169,8 @@ class NeuralNetworkTrainer:
             diverged = not np.isfinite(train_loss) and bool(train_losses)
 
             epoch_metrics: dict[str, float] = {"epoch": float(epoch)}
+            if final_lr is not None:
+                epoch_metrics["lr"] = self.optimizer.lr
             full_metrics = {
                 "train_loss": train_loss,
                 "val_loss": val_loss,

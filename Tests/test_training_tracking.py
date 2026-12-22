@@ -91,6 +91,20 @@ def test_trainer_stops_when_the_loss_is_invalid():
     assert all(np.isfinite(p.data).all() for p in model.parameters())
 
 
+def test_trainer_lowers_the_learning_rate():
+    data, model = make_dataset(), make_model()
+    optimizer = Adam(model.parameters(), lr=0.01)
+    history = Trainer(model, mse_loss, optimizer).train(data, data, epochs=3, verbose=False, final_lr=0.001)
+    assert np.allclose([row["lr"] for row in history], [0.01, 0.0055, 0.001])
+
+
+def test_trainer_with_a_single_epoch_keeps_the_learning_rate():
+    data, model = make_dataset(), make_model()
+    optimizer = Adam(model.parameters(), lr=0.01)
+    Trainer(model, mse_loss, optimizer).train(data, data, epochs=1, verbose=False, final_lr=0.001)
+    assert optimizer.lr == 0.01
+
+
 def test_trainer_refuses_an_unknown_metric():
     data, model = make_dataset(), make_model()
     with pytest.raises(ValueError, match="val_mse"):

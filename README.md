@@ -96,11 +96,13 @@ trainer.load_checkpoint("checkpoint.json")  # then call train() again to continu
 
 To follow the score of a game instead of the loss, pass `score_fn=my_score, monitor="score", mode="max"`, where `my_score(model)` returns a number.
 
+Add `final_lr=0.0001` to lower the learning rate smoothly until the last epoch.
+
 In a hand-written loop, such as reinforcement learning, use the pieces directly:
 
 ```python
 from Core.loss import huber_loss
-from Core.optimizer import clip_grad_norm
+from Core.optimizer import clip_grad_norm, cosine_decay
 from Core.tensor import no_grad
 from Train.tracking import EarlyStopping, save_history
 
@@ -111,6 +113,7 @@ loss = huber_loss(target, prediction)          # one huge error cannot upset the
 loss.backward()
 clip_grad_norm(model.parameters(), 1.0)        # between backward() and step()
 optimizer.step()
+optimizer.lr = cosine_decay(game, games, start=0.001, end=0.0001)
 ```
 
 ## Images And Sequences
@@ -166,7 +169,7 @@ Implemented:
 - Linear layers
 - Activations
 - Common losses
-- Optimizers
+- Optimizers (SGD, Momentum, Nesterov, AdaGrad, RMSProp, Adam, Lion)
 - Dataset
 - Training loop
 - Exportation

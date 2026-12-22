@@ -1,5 +1,6 @@
 """Optimizers for the neural network framework."""
 
+import math
 from abc import ABC
 from typing import Iterable
 import numpy as np
@@ -19,6 +20,18 @@ def clip_grad_norm(parameters: Iterable[Tensor], max_norm: float) -> float:
         for parameter in gradients:
             parameter.grad = parameter.grad * (max_norm / norm)
     return norm
+
+
+def cosine_decay(step: int, total: int, start: float, end: float = 0.0) -> float:
+    """Learning rate going smoothly from ``start`` to ``end`` in ``total`` steps.
+
+    Big steps first to learn fast, small ones at the end to settle:
+    ``optimizer.lr = cosine_decay(game, games, start=0.001, end=0.0001)``.
+    """
+
+    progress = min(step / total, 1.0) if total > 0 else 0.0
+    share = (1.0 + math.cos(math.pi * progress)) / 2.0
+    return share * start + (1.0 - share) * end
 
 
 class Optimizer(ABC):
@@ -95,12 +108,23 @@ class SGD(Optimizer):
         Learning rate.
     momentum:
         Optional momentum factor. Set to ``0.0`` to disable momentum.
+    nesterov:
+        Look one step ahead along the momentum, to brake before overshooting.
     """
 
-    def __init__(self, parameters: Iterable[Tensor], lr: float = 0.01, momentum: float = 0.0):
+    def __init__(
+        self,
+        parameters: Iterable[Tensor],
+        lr: float = 0.01,
+        momentum: float = 0.0,
+        nesterov: bool = False,
+    ):
         super().__init__(parameters)
+        if nesterov and not momentum:
+            raise ValueError("nesterov needs a momentum")
         self.lr = lr
         self.momentum = momentum
+        self.nesterov = nesterov
         self._velocity: dict[int, np.ndarray] = {}
 
     def step(self) -> None:
@@ -115,7 +139,7 @@ class SGD(Optimizer):
                     velocity = np.zeros_like(parameter.data)
                 velocity = self.momentum * velocity + grad
                 self._velocity[id(parameter)] = velocity
-                update = velocity
+                update = grad + self.momentum * velocity if self.nesterov else velocity
             else:
                 update = grad
 
@@ -178,3 +202,100 @@ class Adam(Optimizer):
 
             self._first_moment[parameter_id] = first_moment
             self._second_moment[parameter_id] = second_moment
+
+
+class AdaGrad(Optimizer):
+    """Each parameter slows down as its past gradients add up.
+
+    Parameters
+    ----------
+    parameters:
+        Trainable tensors.
+    lr:
+        Learning rate.
+    eps:
+        Small constant for numerical stability.
+    """
+
+    def __init__(self, parameters: Iterable[Tensor], lr: float = 0.01, eps: float = 1e-8):
+        super().__init__(parameters)
+        self.lr = lr
+        self.eps = eps
+        self._squares: dict[int, np.ndarray] = {}
+
+    def step(self) -> None:
+        for parameter in self.parameters:
+            grad = self._get_grad(parameter)
+            if grad is None:
+                continue
+
+            squares = self._squares.get(id(parameter), 0.0) + grad * grad
+            self._squares[id(parameter)] = squares
+            parameter.data = parameter.data - self.lr * grad / (np.sqrt(squares) + self.eps)
+
+
+class RMSProp(Optimizer):
+    """Like AdaGrad, but old gradients are forgotten, so learning never stalls.
+
+    Parameters
+    ----------
+    parameters:
+        Trainable tensors.
+    lr:
+        Learning rate.
+    decay:
+        Share of the past kept at every step.
+    eps:
+        Small constant for numerical stability.
+    """
+
+    def __init__(self, parameters: Iterable[Tensor], lr: float = 0.001, decay: float = 0.9, eps: float = 1e-8):
+        super().__init__(parameters)
+        self.lr = lr
+        self.decay = decay
+        self.eps = eps
+        self._squares: dict[int, np.ndarray] = {}
+
+    def step(self) -> None:
+        for parameter in self.parameters:
+            grad = self._get_grad(parameter)
+            if grad is None:
+                continue
+
+            squares = self.decay * self._squares.get(id(parameter), 0.0) + (1.0 - self.decay) * grad * grad
+            self._squares[id(parameter)] = squares
+            parameter.data = parameter.data - self.lr * grad / (np.sqrt(squares) + self.eps)
+
+
+class Lion(Optimizer):
+    """Only follows the direction of the gradients: every step has the same length.
+
+    Parameters
+    ----------
+    parameters:
+        Trainable tensors.
+    lr:
+        Learning rate, usually 3 to 10 times smaller than for Adam.
+    beta1:
+        Share of the memory when choosing the direction.
+    beta2:
+        Share of the memory kept at every step.
+    """
+
+    def __init__(self, parameters: Iterable[Tensor], lr: float = 0.0001, beta1: float = 0.9, beta2: float = 0.99):
+        super().__init__(parameters)
+        self.lr = lr
+        self.beta1 = beta1
+        self.beta2 = beta2
+        self._memory: dict[int, np.ndarray] = {}
+
+    def step(self) -> None:
+        for parameter in self.parameters:
+            grad = self._get_grad(parameter)
+            if grad is None:
+                continue
+
+            memory = self._memory.get(id(parameter), 0.0)
+            direction = np.sign(self.beta1 * memory + (1.0 - self.beta1) * grad)
+            self._memory[id(parameter)] = self.beta2 * memory + (1.0 - self.beta2) * grad
+            parameter.data = parameter.data - self.lr * direction
