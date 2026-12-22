@@ -6,14 +6,18 @@ from typing import Any
 
 import numpy as np
 
+from Cluster.dbscan import DBSCAN
 from Cluster.kmeans import KMeans
 from Core.activation import relu, sigmoid, softmax, tanh
+from Core.convolution import Conv2D, Flatten, MaxPool2D
 from Core.dropout import Dropout
 from Core.layer import Activation, Layer, Linear
 from Core.model import Model, NeuralNetwork
 from Core.normalization import BatchNorm, LayerNorm, InstanceNorm
+from Core.recurrent import GRU
 from Core.tensor import Tensor
 from Neighbors.knn import KNeighborsClassifier
+from Reduction.pca import PCA
 from Tree.decision_tree import DecisionTreeClassifier, TreeNode
 from Tree.random_forest import RandomForestClassifier
 from Tree.regression_tree import RegressionTreeNode, RegressionTreeRegressor
@@ -49,6 +53,33 @@ def _serialize_layer(layer: Layer) -> dict[str, Any]:
         return {
             "type": "Activation",
             "name": layer.name,
+        }
+
+    if isinstance(layer, Conv2D):
+        return {
+            "type": "Conv2D",
+            "in_channels": layer.in_channels,
+            "out_channels": layer.out_channels,
+            "kernel_size": layer.kernel_size,
+            "stride": layer.stride,
+            "padding": layer.padding,
+            "weight": layer.weight.numpy().tolist(),
+            "bias": None if layer.bias is None else layer.bias.numpy().tolist(),
+        }
+
+    if isinstance(layer, MaxPool2D):
+        return {"type": "MaxPool2D", "size": layer.size, "stride": layer.stride}
+
+    if isinstance(layer, Flatten):
+        return {"type": "Flatten"}
+
+    if isinstance(layer, GRU):
+        return {
+            "type": "GRU",
+            "input_size": layer.input_size,
+            "hidden_size": layer.hidden_size,
+            "return_sequences": layer.return_sequences,
+            **{name: _serialize_layer(sublayer) for name, sublayer in layer.sublayers().items()},
         }
 
     if isinstance(layer, BatchNorm):
@@ -110,6 +141,32 @@ def _deserialize_layer(payload: dict[str, Any]) -> Layer:
                 f"Unsupported activation '{name}' in JSON. Supported activations: {supported}"
             )
         return Activation(function=function, name=name)
+
+    if layer_type == "Conv2D":
+        layer = Conv2D(
+            payload["in_channels"],
+            payload["out_channels"],
+            payload["kernel_size"],
+            stride=payload["stride"],
+            padding=payload["padding"],
+            bias=payload["bias"] is not None,
+        )
+        layer.weight = Tensor(np.asarray(payload["weight"], dtype=float), requires_grad=True)
+        if layer.bias is not None:
+            layer.bias = Tensor(np.asarray(payload["bias"], dtype=float), requires_grad=True)
+        return layer
+
+    if layer_type == "MaxPool2D":
+        return MaxPool2D(payload["size"], payload["stride"])
+
+    if layer_type == "Flatten":
+        return Flatten()
+
+    if layer_type == "GRU":
+        layer = GRU(payload["input_size"], payload["hidden_size"], payload["return_sequences"])
+        for name in layer.sublayers():
+            setattr(layer, name, _deserialize_layer(payload[name]))
+        return layer
 
     if layer_type == "BatchNorm":
         layer = BatchNorm(
@@ -479,6 +536,54 @@ def _deserialize_kmeans_model(payload: dict[str, Any]) -> KMeans:
     return model
 
 
+def _serialize_dbscan_model(model: DBSCAN) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted DBSCAN")
+
+    return {
+        "model_type": "DBSCAN",
+        "eps": model.eps,
+        "min_samples": model.min_samples,
+        "n_clusters": model.n_clusters_,
+        "x": model.x_.tolist(),
+        "labels": model.labels_.tolist(),
+        "core": model.core_.tolist(),
+        "order": model.order_.tolist(),
+    }
+
+
+def _deserialize_dbscan_model(payload: dict[str, Any]) -> DBSCAN:
+    model = DBSCAN(eps=payload["eps"], min_samples=payload["min_samples"])
+    model.n_clusters_ = payload["n_clusters"]
+    model.x_ = np.asarray(payload["x"], dtype=float)
+    model.labels_ = np.asarray(payload["labels"], dtype=int)
+    model.core_ = np.asarray(payload["core"], dtype=bool)
+    model.order_ = np.asarray(payload["order"], dtype=int)
+    model._mark_fitted()
+    return model
+
+
+def _serialize_pca_model(model: PCA) -> dict[str, Any]:
+    if not model.is_fitted:
+        raise ValueError("Cannot serialize an unfitted PCA")
+
+    return {
+        "model_type": "PCA",
+        "mean": model.mean_.tolist(),
+        "components": model.components_.tolist(),
+        "explained_variance_ratio": model.explained_variance_ratio_.tolist(),
+    }
+
+
+def _deserialize_pca_model(payload: dict[str, Any]) -> PCA:
+    model = PCA(n_components=len(payload["components"]))
+    model.mean_ = np.asarray(payload["mean"], dtype=float)
+    model.components_ = np.asarray(payload["components"], dtype=float)
+    model.explained_variance_ratio_ = np.asarray(payload["explained_variance_ratio"], dtype=float)
+    model._mark_fitted()
+    return model
+
+
 def model_to_dict(model: Model) -> dict[str, Any]:
     """Describe a model (architecture and weights) with JSON types only."""
 
@@ -504,6 +609,16 @@ def model_to_dict(model: Model) -> dict[str, Any]:
         payload = {
             "format": _FORMAT_VERSION,
             **_serialize_kmeans_model(model),
+        }
+    elif isinstance(model, DBSCAN):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_dbscan_model(model),
+        }
+    elif isinstance(model, PCA):
+        payload = {
+            "format": _FORMAT_VERSION,
+            **_serialize_pca_model(model),
         }
     elif isinstance(model, RandomForestClassifier):
         payload = {
@@ -572,6 +687,12 @@ def model_from_dict(payload: dict[str, Any]) -> Model:
 
     if model_type == "KMeans":
         return _deserialize_kmeans_model(payload)
+
+    if model_type == "DBSCAN":
+        return _deserialize_dbscan_model(payload)
+
+    if model_type == "PCA":
+        return _deserialize_pca_model(payload)
 
     if model_type == "RandomForestClassifier":
         return _deserialize_random_forest_model(payload)

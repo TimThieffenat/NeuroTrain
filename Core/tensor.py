@@ -481,3 +481,22 @@ class Tensor:
     @classmethod
     def arange(cls, *args: Any, requires_grad: bool = False, **kwargs: Any) -> "Tensor":
         return cls(np.arange(*args, **kwargs), requires_grad=requires_grad)
+
+
+def stack(tensors: list[Tensor], axis: int = 0) -> Tensor:
+    """Join tensors of the same shape along a new axis."""
+
+    out = Tensor(
+        np.stack([tensor.data for tensor in tensors], axis=axis),
+        copy=False,
+        requires_grad=any(tensor.requires_grad for tensor in tensors),
+        _children=tuple(tensors),
+        _op="stack",
+    )
+
+    def _backward() -> None:
+        for tensor, grad in zip(tensors, np.moveaxis(out.grad, axis, 0)):
+            tensor._accumulate_grad(grad)
+
+    out._backward = _backward
+    return out

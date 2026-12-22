@@ -113,11 +113,32 @@ clip_grad_norm(model.parameters(), 1.0)        # between backward() and step()
 optimizer.step()
 ```
 
+## Images And Sequences
+
+```python
+from Core.activation import relu, softmax
+from Core.convolution import Conv2D, Flatten, MaxPool2D
+from Core.layer import Linear
+from Core.model import NeuralNetwork
+from Core.recurrent import GRU
+
+# Images of shape (samples, channels, height, width), here 1 x 8 x 8
+cnn = NeuralNetwork([Conv2D(1, 4, kernel_size=3)]).add(relu)
+cnn.add(MaxPool2D(2)).add(Flatten()).add(Linear(4 * 3 * 3, 2)).add(softmax)
+
+# Sequences of shape (samples, time, features), here 3 features
+rnn = NeuralNetwork([GRU(3, 16), Linear(16, 1)])
+```
+
+`GRU.step(x, memory)` reads one step at a time, to play a game live.
+
 ## Classic Algorithms
 
 ```python
+from Cluster.dbscan import DBSCAN
 from Cluster.kmeans import KMeans
 from Neighbors.knn import KNeighborsClassifier
+from Reduction.pca import PCA
 
 knn = KNeighborsClassifier(k=5).fit(x, y)
 knn.predict(new_x)
@@ -126,6 +147,14 @@ knn.neighbors(new_x)                 # which samples voted
 groups = KMeans(k=3, random_state=0).fit(x)
 groups.predict(x)
 groups.history_                      # centers at every step
+
+shapes = DBSCAN(eps=0.5, min_samples=5).fit(x)
+shapes.labels_                       # group of each sample, -1 for outliers
+shapes.order_                        # order in which samples joined
+
+flat = PCA(n_components=2).fit(x)
+flat.transform(x)                    # each sample in 2 numbers
+flat.explained_variance_ratio_       # share of the variation kept
 ```
 
 ## Current Scope
@@ -149,17 +178,17 @@ Implemented:
 - Gradient Boosting (simplified XGBoost)
 - K-Nearest Neighbors
 - K-Means
+- DBSCAN
+- PCA
+- CNN (Conv2D, MaxPool2D, Flatten)
+- GRU
 - Early Stopping, Training History, Checkpoints
 - Gradient Clipping
 
 Not implemented yet:
 
-- CNN
 - LSTM
-- GRU
 - XLSTM
-- MaxPool
-- Flatten
 - Regularization
 - K-Split Validation
 - Data Agmentation
