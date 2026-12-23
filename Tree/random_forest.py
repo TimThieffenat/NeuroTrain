@@ -105,7 +105,8 @@ class RandomForestClassifier(TreeModel):
 		# Train each tree
 		log_step = max(1, self.n_trees // 10)
 		for tree_idx in range(self.n_trees):
-			print(f"Training tree {tree_idx + 1}/{self.n_trees}...")
+			if tree_idx % log_step == 0:
+				print(f"Training tree {tree_idx + 1}/{self.n_trees}...")
 			# Bootstrap sampling
 			if self.bootstrap:
 				sample_indices = rng.choice(n_samples, size=n_samples, replace=True)

@@ -737,11 +737,8 @@ def save_predictions(
     """
     # Load test CSV to extract IDs
     test_data = np.genfromtxt(
-        test_csv_path, delimiter=delimiter, dtype=str, skip_header=int(skip_header)
+        test_csv_path, delimiter=delimiter, dtype=str, comments=None, skip_header=int(skip_header), ndmin=2
     )
-
-    if test_data.ndim == 1:
-        test_data = test_data.reshape(-1, 1)
 
     # Extract IDs from specified column
     ids = test_data[:, id_column]

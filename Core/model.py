@@ -39,6 +39,8 @@ def class_indices(y: np.ndarray) -> tuple[np.ndarray, int]:
     if y.ndim == 2 and y.shape[1] > 1:
         return np.argmax(y, axis=1), y.shape[1]
     indices = y.reshape(-1).astype(int)
+    if (indices != y.reshape(-1)).any() or indices.min() < 0:
+        raise ValueError("classes must be whole numbers from 0, or one-hot")
     return indices, int(indices.max()) + 1
 
 

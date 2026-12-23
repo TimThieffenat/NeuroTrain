@@ -1,5 +1,6 @@
 """Training loop utilities with autograd support."""
 
+import inspect
 import json
 from typing import Callable
 from pathlib import Path
@@ -62,19 +63,15 @@ class NeuralNetworkTrainer:
         self.model = model
         self.loss_fn = loss_fn
         self.optimizer = optimizer
-        self.class_weights = class_weights
+        self.class_weights = None if class_weights is None else np.asarray(class_weights)
         self.history: list[dict[str, float]] = []
         self.metrics_history: dict[str, list[float]] = {}
         self._loaded_history: list[dict[str, float]] = []
 
     def _call_loss_fn(self, y_true, y_pred):
         """Call loss function with class_weights if supported."""
-        if self.class_weights is not None:
-            try:
-                return self.loss_fn(y_true, y_pred, class_weights=self.class_weights)
-            except TypeError:
-                # If loss_fn doesn't support class_weights, call without them
-                return self.loss_fn(y_true, y_pred)
+        if self.class_weights is not None and "class_weights" in inspect.signature(self.loss_fn).parameters:
+            return self.loss_fn(y_true, y_pred, class_weights=self.class_weights)
         return self.loss_fn(y_true, y_pred)
 
     def train(

@@ -9,6 +9,8 @@ from Core.tensor import Tensor
 def squared_distances(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 	"""Squared distance between every row of ``a`` and every row of ``b``."""
 
+	# From a nearby origin: far from zero, the squares would be too large to keep small differences.
+	a, b = a - b[0], b - b[0]
 	squared = (a * a).sum(axis=1)[:, None] + (b * b).sum(axis=1) - 2.0 * (a @ b.T)
 	return np.maximum(squared, 0.0)
 

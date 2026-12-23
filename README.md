@@ -1,6 +1,6 @@
 # NeuroTrain
 
-NeuroTrain is a minimal framework to learn deep learning internals step by step. It's purposly made without any external machine learning library.
+NeuroTrain is a minimal framework to learn deep learning internals step by step. It's purposely made without any external machine learning library.
 
 
 ## Requirements
@@ -135,6 +135,35 @@ rnn = NeuralNetwork([GRU(3, 16), Linear(16, 1)])
 
 `GRU.step(x, memory)` reads one step at a time, to play a game live.
 
+## Evolution
+
+A genetic algorithm trains a population of networks with nothing but a score for each one, such as the points won in a game:
+
+```python
+from Evolution.genetic import GeneticAlgorithm
+
+evolution = GeneticAlgorithm(make_model, population=100, seed=0)    # make_model() returns a new NeuralNetwork
+for generation in range(50):
+		evolution.step([play(evolution.model(i)) for i in range(100)])  # higher is better
+best = evolution.model(0)
+```
+
+`evolution.genomes` holds the weights of every network, one per row, to run them all at once with NumPy.
+
+`EvolutionStrategy` (`Evolution/strategy.py`) works the same way, but moves a single network towards the best of its noisy copies: better for smooth problems, such as learning to walk.
+
+## Reinforcement Learning
+
+Q-learning fills a table with the reward to expect from each action in each state, by trial and error. No network, so only for a small number of states:
+
+```python
+from Reinforcement.q_learning import QLearning
+
+agent = QLearning(states=64, actions=4, seed=0)
+action = agent.act(state, exploration=0.1)
+agent.learn(state, action, reward, next_state, done)
+```
+
 ## Classic Algorithms
 
 ```python
@@ -175,7 +204,7 @@ Implemented:
 - Exportation
 - DropOut
 - Normalization
-- Class Weigth
+- Class Weight
 - Tree
 - RandomForest
 - Gradient Boosting (simplified XGBoost)
@@ -187,6 +216,9 @@ Implemented:
 - GRU
 - Early Stopping, Training History, Checkpoints
 - Gradient Clipping
+- Genetic Algorithm
+- Evolution Strategy
+- Q-Learning (table)
 
 Not implemented yet:
 
@@ -194,5 +226,5 @@ Not implemented yet:
 - XLSTM
 - Regularization
 - K-Split Validation
-- Data Agmentation
+- Data Augmentation
 - PostProcess

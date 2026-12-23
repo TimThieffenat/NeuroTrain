@@ -85,10 +85,8 @@ def load_csv(
 		dtype=str,
 		comments=None,
 		skip_header=1 if skip_header else 0,
+		ndmin=2,
 	)
-
-	if data.ndim == 1:
-		data = data.reshape(1, -1)
 
 	if data.shape[1] < 2:
 		raise ValueError("CSV must contain at least 2 columns")
