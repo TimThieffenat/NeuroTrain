@@ -65,10 +65,10 @@ optimizer = SGD(model.parameters(), lr=0.01)
 trainer = Trainer(model=model, loss_fn=mse_loss, optimizer=optimizer)
 
 history = trainer.train(
-		train_dataset=train_ds,
-		val_dataset=val_ds,
-		epochs=20,
-		batch_size=16,
+    train_dataset=train_ds,
+    val_dataset=val_ds,
+    epochs=20,
+    batch_size=16,
 )
 
 print(history[-1])
@@ -77,17 +77,29 @@ metrics = eval(model=model, dataset=val_ds, metrics=["mse", "rmse", "mae", "r2"]
 print(metrics)
 ```
 
+## Load A CSV File
+
+```python
+from Data.dataset import load_csv, train_val_split
+
+dataset = load_csv("train.csv", skip_header=True, id_columns=0)   # the last column is the target
+train_ds, val_ds = train_val_split(dataset)
+
+# Text features become numbers: pass the categories, so that each text keeps the same one.
+test_ds = load_csv("test.csv", skip_header=True, id_columns=0, target_columns=None, categories=dataset.categories)
+```
+
 ## Follow A Training Run
 
 ```python
 history = trainer.train(
-		train_dataset=train_ds,
-		val_dataset=val_ds,
-		epochs=100,
-		early_stopping=True,
-		patience=10,
-		history_path="history.json",      # loss of every epoch
-		best_model_path="best.json",      # best model so far
+    train_dataset=train_ds,
+    val_dataset=val_ds,
+    epochs=100,
+    early_stopping=True,
+    patience=10,
+    history_path="history.json",      # loss of every epoch
+    best_model_path="best.json",      # best model so far
 )
 
 trainer.save_checkpoint("checkpoint.json")  # weights, optimizer and history
@@ -107,7 +119,7 @@ from Core.tensor import no_grad
 from Train.tracking import EarlyStopping, save_history
 
 with no_grad():                                # faster when only playing
-		action = model(state).numpy().argmax()
+    action = model(state).numpy().argmax()
 
 loss = huber_loss(target, prediction)          # one huge error cannot upset the network
 loss.backward()
@@ -144,7 +156,7 @@ from Evolution.genetic import GeneticAlgorithm
 
 evolution = GeneticAlgorithm(make_model, population=100, seed=0)    # make_model() returns a new NeuralNetwork
 for generation in range(50):
-		evolution.step([play(evolution.model(i)) for i in range(100)])  # higher is better
+    evolution.step([play(evolution.model(i)) for i in range(100)])  # higher is better
 best = evolution.model(0)
 ```
 

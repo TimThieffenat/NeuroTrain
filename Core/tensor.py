@@ -5,7 +5,6 @@ from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
-
 _grad_enabled = True
 
 
@@ -102,10 +101,8 @@ class Tensor:
             f"requires_grad={self.requires_grad}, data={self.data!r})"
         )
 
-    def __array__(self, dtype: Any | None = None) -> np.ndarray:
-        if dtype is None:
-            return self.data
-        return np.asarray(self.data, dtype=dtype)
+    def __array__(self, dtype: Any | None = None, copy: bool | None = None) -> np.ndarray:
+        return np.array(self.data, dtype=dtype, copy=True) if copy else np.asarray(self.data, dtype=dtype)
 
     def numpy(self) -> np.ndarray:
         return self.data
@@ -181,7 +178,19 @@ class Tensor:
         return np.asarray(value)
 
     def astype(self, dtype: Any) -> "Tensor":
-        return Tensor(self.data.astype(dtype), requires_grad=self.requires_grad)
+        out = Tensor(
+            self.data.astype(dtype),
+            copy=False,
+            requires_grad=self.requires_grad,
+            _children=(self,),
+            _op="astype",
+        )
+
+        def _backward() -> None:
+            self._accumulate_grad(out.grad.astype(self.dtype))
+
+        out._backward = _backward
+        return out
 
     def reshape(self, *shape: int) -> "Tensor":
         out = Tensor(
@@ -193,8 +202,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             self._accumulate_grad(out.grad.reshape(self.shape))
 
         out._backward = _backward
@@ -211,8 +218,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             inverse_axes = np.argsort([axis % self.ndim for axis in axes_used])
             self._accumulate_grad(np.transpose(out.grad, axes=inverse_axes))
 
@@ -233,9 +238,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
-
             grad = out.grad
             if axis is None:
                 grad_self = np.broadcast_to(grad, self.shape)
@@ -271,8 +273,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             grad_self = np.zeros_like(self.data)
             np.add.at(grad_self, item, out.grad)
             self._accumulate_grad(grad_self)
@@ -293,8 +293,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             self._accumulate_grad(-out.grad)
 
         out._backward = _backward
@@ -311,8 +309,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None:
-                return
             if self.requires_grad:
                 self._accumulate_grad(_unbroadcast_grad(out.grad, self.shape))
             if other_tensor.requires_grad:
@@ -341,8 +337,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None:
-                return
             if self.requires_grad:
                 self_grad = out.grad * other_tensor.data
                 self._accumulate_grad(_unbroadcast_grad(self_grad, self.shape))
@@ -367,8 +361,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None:
-                return
             if self.requires_grad:
                 self_grad = out.grad / other_tensor.data
                 self._accumulate_grad(_unbroadcast_grad(self_grad, self.shape))
@@ -393,8 +385,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None:
-                return
             if self.requires_grad:
                 self_grad = out.grad @ np.swapaxes(other_tensor.data, -1, -2)
                 self._accumulate_grad(_unbroadcast_grad(self_grad, self.shape))
@@ -418,8 +408,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             self._accumulate_grad(out.grad * out.data)
 
         out._backward = _backward
@@ -435,8 +423,6 @@ class Tensor:
         )
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             self._accumulate_grad(out.grad / self.data)
 
         out._backward = _backward
@@ -446,8 +432,6 @@ class Tensor:
         out = Tensor(np.abs(self.data), copy=False, requires_grad=self.requires_grad, _children=(self,), _op="abs")
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             self._accumulate_grad(out.grad * np.sign(self.data))
 
         out._backward = _backward
@@ -458,8 +442,6 @@ class Tensor:
         out = Tensor(clipped, copy=False, requires_grad=self.requires_grad, _children=(self,), _op="clip")
 
         def _backward() -> None:
-            if out.grad is None or not self.requires_grad:
-                return
             mask = np.ones_like(self.data, dtype=float)
             if min_value is not None:
                 mask = mask * (self.data >= min_value)

@@ -1,7 +1,5 @@
 """Evaluation metrics for classification and regression tasks."""
 
-from __future__ import annotations
-
 from typing import Any
 
 import numpy as np
@@ -61,6 +59,8 @@ def confusion_matrix(y_true: Any, y_pred: Any, threshold: float = 0.5) -> np.nda
 
 
 def accuracy(y_true: Any, y_pred: Any, threshold: float = 0.5) -> float:
+    """Share of the samples whose class is right."""
+
     true_labels = _labels_from_targets(y_true)
     pred_labels = _labels_from_predictions(y_pred, threshold=threshold)
     _check_lengths(true_labels, pred_labels)
@@ -87,21 +87,24 @@ def precision_recall_f1(
 ) -> tuple[float, float, float]:
     """Return precision, recall and F1 score.
 
-    Supported averages: ``binary``, ``macro``, ``weighted``, ``micro``.
+    Supported averages: ``binary`` (scores of class 1, for two classes only),
+    ``macro``, ``weighted``, ``micro``. Classes that are neither in ``y_true``
+    nor in ``y_pred`` do not count.
     """
 
     cm = confusion_matrix(y_true, y_pred, threshold=threshold)
     precision_c, recall_c, f1_c, support_c = _precision_recall_f1_per_class(cm)
 
     if average == "binary":
-        if len(precision_c) < 2:
-            idx = 0
-        else:
-            idx = 1
-        return float(precision_c[idx]), float(recall_c[idx]), float(f1_c[idx])
+        if len(cm) > 2:
+            raise ValueError("average='binary' needs two classes. Use 'macro', 'weighted' or 'micro'")
+        return float(precision_c[-1]), float(recall_c[-1]), float(f1_c[-1])
 
     if average == "macro":
-        return float(np.mean(precision_c)), float(np.mean(recall_c)), float(np.mean(f1_c))
+        present = cm.sum(axis=0) + cm.sum(axis=1) > 0
+        if not present.any():
+            return 0.0, 0.0, 0.0
+        return tuple(float(np.mean(scores[present])) for scores in (precision_c, recall_c, f1_c))
 
     if average == "weighted":
         total = support_c.sum()
@@ -125,9 +128,11 @@ def precision_recall_f1(
 
 
 def balanced_accuracy(y_true: Any, y_pred: Any, threshold: float = 0.5) -> float:
+    """Average recall of the classes present in ``y_true``: rare classes count as much as the others."""
+
     cm = confusion_matrix(y_true, y_pred, threshold=threshold)
-    _, recall_c, _, _ = _precision_recall_f1_per_class(cm)
-    return float(np.mean(recall_c))
+    _, recall_c, _, support_c = _precision_recall_f1_per_class(cm)
+    return float(np.mean(recall_c[support_c > 0])) if support_c.any() else 0.0
 
 
 def specificity(y_true: Any, y_pred: Any, threshold: float = 0.5) -> float:
@@ -191,20 +196,28 @@ def classification_report(
 
 
 def mse(y_true: Any, y_pred: Any) -> float:
+    """Mean squared error."""
+
     true, pred = _regression_pair(y_true, y_pred)
     return float(np.mean((pred - true) ** 2))
 
 
 def rmse(y_true: Any, y_pred: Any) -> float:
+    """Root mean squared error, in the unit of the targets."""
+
     return float(np.sqrt(mse(y_true, y_pred)))
 
 
 def mae(y_true: Any, y_pred: Any) -> float:
+    """Mean absolute error."""
+
     true, pred = _regression_pair(y_true, y_pred)
     return float(np.mean(np.abs(pred - true)))
 
 
 def r2_score(y_true: Any, y_pred: Any) -> float:
+    """Share of the variation explained: 1 is perfect, 0 is no better than the average."""
+
     true, pred = _regression_pair(y_true, y_pred)
 
     ss_res = float(np.sum((true - pred) ** 2))

@@ -1,11 +1,11 @@
 """Genetic algorithm: a population of networks that evolves, without any gradient."""
 
-import copy
 from typing import Callable
 
 import numpy as np
 
 from Core.model import NeuralNetwork
+from Evolution.genomes import check_scores, from_genome, layer_seed, to_genome
 
 
 class GeneticAlgorithm:
@@ -56,17 +56,10 @@ class GeneticAlgorithm:
         self.generation = 0
         self._rng = np.random.default_rng(seed)
 
-        # Layers draw their first weights from np.random: seed it for them, then give it back as it was.
-        state = np.random.get_state()
-        if seed is not None:
-            np.random.seed(seed)
-        models = [make_model() for _ in range(population)]
-        if seed is not None:
-            np.random.set_state(state)
+        with layer_seed(seed):
+            models = [make_model() for _ in range(population)]
         self._template = models[0]
-        self.genomes = np.array([
-            np.concatenate([parameter.data.ravel() for parameter in model.parameters()]) for model in models
-        ])
+        self.genomes = np.array([to_genome(model) for model in models])
 
     def step(self, scores: np.ndarray | list[float]) -> None:
         """Replace the population by its children. ``scores`` has one number per network, higher is better.
@@ -74,12 +67,8 @@ class GeneticAlgorithm:
         The elite comes first: row 0 is the best network of the generation just scored.
         """
 
-        scores = np.asarray(scores, dtype=float)
         size = len(self.genomes)
-        if scores.shape != (size,):
-            raise ValueError(f"scores must have shape ({size},), got {scores.shape}")
-        if np.isnan(scores).any():
-            raise ValueError("scores contains NaN")
+        scores = check_scores(scores, size)
 
         best = np.argsort(-scores, kind="stable")[: self.elite]
         children = size - self.elite
@@ -100,10 +89,4 @@ class GeneticAlgorithm:
     def model(self, index: int) -> NeuralNetwork:
         """The network of one row, on its own: evolving further does not change it."""
 
-        model = copy.deepcopy(self._template)
-        start = 0
-        for parameter in model.parameters():
-            size = parameter.data.size
-            parameter.data = self.genomes[index, start : start + size].reshape(parameter.data.shape).copy()
-            start += size
-        return model
+        return from_genome(self._template, self.genomes[index])

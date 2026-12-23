@@ -2,8 +2,8 @@ import numpy as np
 
 from Core.activation import relu
 from Core.layer import Linear
-from Core.model import NeuralNetwork
 from Core.loss import mse_loss
+from Core.model import NeuralNetwork
 from Core.tensor import Tensor
 from Data.dataset import Dataset, train_val_split
 from Evaluation.eval import Tester

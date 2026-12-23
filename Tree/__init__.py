@@ -6,8 +6,8 @@ from Tree.regression_tree import RegressionTreeRegressor
 from Tree.xgboost import XGBoostClassifier
 
 __all__ = [
-	"DecisionTreeClassifier",
-	"RandomForestClassifier",
-	"RegressionTreeRegressor",
-	"XGBoostClassifier",
+    "DecisionTreeClassifier",
+    "RandomForestClassifier",
+    "RegressionTreeRegressor",
+    "XGBoostClassifier",
 ]

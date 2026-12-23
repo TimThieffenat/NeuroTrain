@@ -2,24 +2,24 @@
 
 import inspect
 import json
-from typing import Callable
 from pathlib import Path
+from typing import Any, Callable
 
 import numpy as np
 
 from Core.model import all_layers
 from Core.normalization import BatchNorm
-from Core.optimizer import cosine_decay
-from Core.tensor import no_grad
+from Core.optimizer import Optimizer, cosine_decay
+from Core.tensor import Tensor, no_grad
 from Data.dataset import Dataset
-from Evaluation.metrics import accuracy, precision_recall_f1, balanced_accuracy
+from Evaluation.eval import average_loss, evaluate_classification
 from Export.model_io import save_model
 from Train.tracking import EarlyStopping, save_history
 
 _CLASSIFICATION_METRICS = ("accuracy", "precision", "recall", "f1", "balanced_accuracy")
 
 
-def _get_state(model) -> list[np.ndarray]:
+def _get_state(model: Any) -> list[np.ndarray]:
     """Copy of the weights and of the statistics learned by BatchNorm."""
 
     arrays = [parameter.data for parameter in model.parameters()]
@@ -29,7 +29,9 @@ def _get_state(model) -> list[np.ndarray]:
     return [np.array(array, copy=True) for array in arrays]
 
 
-def _set_state(model, state: list[np.ndarray]) -> None:
+def _set_state(model: Any, state: list[np.ndarray]) -> None:
+    """Put back what ``_get_state`` returned."""
+
     current = _get_state(model)
     if [array.shape for array in current] != [array.shape for array in state]:
         raise ValueError("The saved weights do not match this model")
@@ -54,12 +56,18 @@ class NeuralNetworkTrainer:
         If loss_fn supports class_weights, they will be passed automatically.
     optimizer:
         Optimizer instance. Optional if you only want loss evaluation.
-    class_weights : np.ndarray, optional
-        Class weights for imbalanced datasets. Shape: (n_classes,)
+    class_weights:
+        Optional class weights for imbalanced datasets. Shape: (n_classes,)
         Passed to loss_fn if it accepts a class_weights parameter.
     """
 
-    def __init__(self, model, loss_fn: Callable, optimizer=None, class_weights: np.ndarray | None = None):
+    def __init__(
+        self,
+        model: Any,
+        loss_fn: Callable,
+        optimizer: Optimizer | None = None,
+        class_weights: np.ndarray | None = None,
+    ):
         self.model = model
         self.loss_fn = loss_fn
         self.optimizer = optimizer
@@ -68,8 +76,9 @@ class NeuralNetworkTrainer:
         self.metrics_history: dict[str, list[float]] = {}
         self._loaded_history: list[dict[str, float]] = []
 
-    def _call_loss_fn(self, y_true, y_pred):
+    def _call_loss_fn(self, y_true: Tensor, y_pred: Tensor) -> Tensor:
         """Call loss function with class_weights if supported."""
+
         if self.class_weights is not None and "class_weights" in inspect.signature(self.loss_fn).parameters:
             return self.loss_fn(y_true, y_pred, class_weights=self.class_weights)
         return self.loss_fn(y_true, y_pred)
@@ -252,47 +261,6 @@ class NeuralNetworkTrainer:
         self.history = payload["history"]
         self._loaded_history = list(self.history)
 
-    def _predict_dataset(self, dataset: Dataset, batch_size: int) -> tuple[np.ndarray, np.ndarray]:
-        y_true_batches: list[np.ndarray] = []
-        y_pred_batches: list[np.ndarray] = []
-        self.model.eval()  # Disable dropout during prediction
-
-        with no_grad():
-            for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-                y_pred = self.model(x_batch)
-                y_true_batches.append(y_batch.numpy())
-                y_pred_batches.append(y_pred.numpy())
-
-        if not y_true_batches:
-            return np.array([]), np.array([])
-
-        return np.vstack(y_true_batches), np.vstack(y_pred_batches)
-
-    def _compute_split_metrics(self, dataset: Dataset, batch_size: int) -> dict[str, float]:
-        y_true, y_pred = self._predict_dataset(dataset, batch_size=batch_size)
-        if y_true.size == 0:
-            return {
-                "accuracy": float("nan"),
-                "precision": float("nan"),
-                "recall": float("nan"),
-                "f1": float("nan"),
-                "balanced_accuracy": float("nan"),
-            }
-
-        precision_score, recall_score, f1_score = precision_recall_f1(
-            y_true,
-            y_pred,
-            average="macro",
-        )
-
-        return {
-            "accuracy": accuracy(y_true, y_pred),
-            "precision": precision_score,
-            "recall": recall_score,
-            "f1": f1_score,
-            "balanced_accuracy": balanced_accuracy(y_true, y_pred),
-        }
-
     def _compute_requested_metrics(
         self,
         train_dataset: Dataset,
@@ -300,22 +268,13 @@ class NeuralNetworkTrainer:
         batch_size: int,
         requested: list[str],
     ) -> dict[str, float]:
-        supported = _CLASSIFICATION_METRICS
-        need_train = any(name.startswith("train_") and name[6:] in supported for name in requested)
-        need_val = any(name.startswith("val_") and name[4:] in supported for name in requested)
+        """Classification metrics of each split that has some in ``requested``."""
 
         computed: dict[str, float] = {}
-
-        if need_train:
-            train_scores = self._compute_split_metrics(train_dataset, batch_size=batch_size)
-            for metric_name, metric_value in train_scores.items():
-                computed[f"train_{metric_name}"] = metric_value
-
-        if need_val:
-            val_scores = self._compute_split_metrics(val_dataset, batch_size=batch_size)
-            for metric_name, metric_value in val_scores.items():
-                computed[f"val_{metric_name}"] = metric_value
-
+        for split, dataset in (("train", train_dataset), ("val", val_dataset)):
+            if any(f"{split}_{name}" in requested for name in _CLASSIFICATION_METRICS):
+                scores = evaluate_classification(self.model, dataset, batch_size=batch_size, average="macro")
+                computed.update({f"{split}_{name}": scores[name] for name in _CLASSIFICATION_METRICS})
         return computed
 
     def plot_history(self, metric_name: str, title: str, save_path: str | Path) -> Path:
@@ -328,26 +287,24 @@ class NeuralNetworkTrainer:
 
         output_path = Path(save_path)
         if output_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".svg"}:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path = output_path.parent / f"{metric_name}_history.png"
-        else:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if metric_name in {"loss", "accuracy", "precision", "recall", "f1", "balanced_accuracy"}:
+        if metric_name in ("loss", *_CLASSIFICATION_METRICS):
             train_key = f"train_{metric_name}"
             val_key = f"val_{metric_name}"
             series = [
-                (train_key, self.metrics_history.get(train_key, []), "Train"),
-                (val_key, self.metrics_history.get(val_key, []), "Validation"),
+                (self.metrics_history.get(train_key, []), "Train"),
+                (self.metrics_history.get(val_key, []), "Validation"),
             ]
         else:
-            series = [(metric_name, self.metrics_history.get(metric_name, []), metric_name)]
+            series = [(self.metrics_history.get(metric_name, []), metric_name)]
 
-        if not any(values for _, values, _ in series):
+        if not any(values for values, _ in series):
             raise ValueError(f"No history found for metric '{metric_name}'")
 
         plt.figure(figsize=(8, 5))
-        for _, values, label in series:
+        for values, label in series:
             if values:
                 epochs = np.arange(1, len(values) + 1)
                 plt.plot(epochs, values, label=label)
@@ -365,31 +322,17 @@ class NeuralNetworkTrainer:
     def evaluate_loss(self, dataset: Dataset, batch_size: int = 32) -> float:
         """Compute average loss on a dataset."""
 
-        losses: list[float] = []
-        batch_sizes: list[int] = []
-        self.model.eval()  # Disable dropout during evaluation
-        with no_grad():
-            for x_batch, y_batch in dataset.batches(batch_size=batch_size, shuffle=False):
-                y_pred = self.model(x_batch)
-                loss = self._call_loss_fn(y_batch, y_pred)
-                losses.append(float(loss.numpy()))
-                batch_sizes.append(len(x_batch))
+        return average_loss(self.model, dataset, self._call_loss_fn, batch_size=batch_size)
 
-        if not losses:
-            return float("nan")
-        return float(np.average(losses, weights=batch_sizes))
-
-    # Backward-compatible alias.
-    def evaluate(self, dataset: Dataset, batch_size: int = 32) -> float:
-        return self.evaluate_loss(dataset, batch_size=batch_size)
+    evaluate = evaluate_loss
 
 
 def train(
-    model,
+    model: Any,
     train_dataset: Dataset,
     val_dataset: Dataset,
     loss_fn: Callable,
-    optimizer=None,
+    optimizer: Optimizer | None = None,
     epochs: int = 10,
     batch_size: int = 32,
     shuffle: bool = True,
@@ -421,5 +364,4 @@ def train(
     )
 
 
-# Backward-compatible alias during transition.
 Trainer = NeuralNetworkTrainer

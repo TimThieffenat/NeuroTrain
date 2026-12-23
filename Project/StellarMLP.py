@@ -9,7 +9,7 @@ using the StellarClassPrediction dataset. It supports three modes:
 
 The model uses:
   - LayerNorm for input normalization
-  - Three hidden layers with ReLU activation
+  - Four hidden layers with ReLU activation
   - Dropout (20%) for regularization after each hidden layer
   - Class weights for handling dataset imbalance
   - Softmax output for multi-class classification
@@ -23,18 +23,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from Core.normalization import LayerNorm
 from Core.activation import relu, softmax
-from Core.layer import Linear
 from Core.dropout import Dropout
+from Core.layer import Linear
 from Core.loss import categorical_cross_entropy, compute_class_weights
 from Core.model import NeuralNetwork
+from Core.normalization import LayerNorm
 from Core.optimizer import Adam
 from Data.dataset import load_csv, train_val_split
 from Evaluation.eval import Tester
 from Export.model_io import load_model, save_model, save_predictions
 from Train.train import NeuralNetworkTrainer
-
 
 # ============================================================================
 # CONFIGURATION
@@ -96,7 +95,7 @@ if TRAIN:
     # Compute class weights for imbalanced dataset
     class_weights = compute_class_weights(train_dataset.y, method="balanced")
     print(f"Class weights: {class_weights}")
-    print(f"  (Higher weight = rarer class, lower weight = more common class)\n")
+    print("  (Higher weight = rarer class, lower weight = more common class)\n")
 
     # Build model architecture
     model = NeuralNetwork()
@@ -141,7 +140,7 @@ if TRAIN:
         metric_name="loss",
         title="Training and Validation Loss",
         save_path=loss_plot_path)
-    
+
     trainer.plot_history(
         metric_name="balanced_accuracy",
         title="Training and Validation Balanced Accuracy",
@@ -160,7 +159,7 @@ if EVAL:
     print("=" * 70)
     print("EVALUATION ON VALIDATION SET")
     print("=" * 70)
-    
+
     # Load previously trained model
     model = load_model(model_path)
 
@@ -188,7 +187,7 @@ if INFERENCE:
     print("=" * 70)
     print("INFERENCE ON TEST SET")
     print("=" * 70)
-  
+
     # Load trained model
     model = load_model(model_path)
 
@@ -200,6 +199,7 @@ if INFERENCE:
         delimiter=",",
         skip_header=True,
         id_columns=0,  # Drop ID column
+        categories=train_dataset.categories,  # Same number for each text as in training
     )
 
     # Generate predictions on test data
@@ -216,4 +216,3 @@ if INFERENCE:
         delimiter=",",
         skip_header=True,
     )
-

@@ -1,6 +1,5 @@
 """Evolution strategy: one network that moves towards the best of its slightly different copies, without any gradient."""
 
-import copy
 from typing import Callable
 
 import numpy as np
@@ -8,6 +7,7 @@ import numpy as np
 from Core.model import NeuralNetwork
 from Core.optimizer import Adam
 from Core.tensor import Tensor
+from Evolution.genomes import check_scores, from_genome, layer_seed, to_genome
 
 
 class EvolutionStrategy:
@@ -63,15 +63,9 @@ class EvolutionStrategy:
         self.generation = 0
         self._rng = np.random.default_rng(seed)
 
-        # Layers draw their first weights from np.random: seed it for them, then give it back as it was.
-        state = np.random.get_state()
-        if seed is not None:
-            np.random.seed(seed)
-        self._template = make_model()
-        if seed is not None:
-            np.random.set_state(state)
-        weights = np.concatenate([parameter.data.ravel() for parameter in self._template.parameters()])
-        self.center = Tensor(weights, requires_grad=True)
+        with layer_seed(seed):
+            self._template = make_model()
+        self.center = Tensor(to_genome(self._template), requires_grad=True)
         self.optimizer = Adam([self.center], lr=lr)
         self._draw()
 
@@ -83,11 +77,7 @@ class EvolutionStrategy:
     def step(self, scores: np.ndarray | list[float]) -> None:
         """Move the center, then draw new copies. ``scores`` has one number per row of ``genomes``, higher is better."""
 
-        scores = np.asarray(scores, dtype=float)
-        if scores.shape != (2 * self.pairs,):
-            raise ValueError(f"scores must have shape ({2 * self.pairs},), got {scores.shape}")
-        if np.isnan(scores).any():
-            raise ValueError("scores contains NaN")
+        scores = check_scores(scores, 2 * self.pairs)
 
         # Only the order counts, from -0.5 for the worst copy to 0.5 for the best. Equal scores share their rank.
         _, place, equals = np.unique(scores, return_inverse=True, return_counts=True)
@@ -101,10 +91,4 @@ class EvolutionStrategy:
     def model(self) -> NeuralNetwork:
         """The network of the center, on its own: evolving further does not change it."""
 
-        model = copy.deepcopy(self._template)
-        start = 0
-        for parameter in model.parameters():
-            size = parameter.data.size
-            parameter.data = self.center.data[start : start + size].reshape(parameter.data.shape).copy()
-            start += size
-        return model
+        return from_genome(self._template, self.center.data)

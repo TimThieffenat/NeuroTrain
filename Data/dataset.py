@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
+
 import numpy as np
 
 from Core.tensor import Tensor
@@ -10,266 +11,187 @@ from Core.tensor import Tensor
 
 @dataclass
 class Dataset:
-	"""Container for input features ``x`` and targets ``y``.
-	
-	Attributes:
-		x: Input features tensor
-		y: Target values tensor
-		class_names: Optional mapping of class indices to names (e.g., [0: 'cat', 1: 'dog'])
-	"""
+    """Container for input features ``x`` and targets ``y``.
 
-	x: Tensor
-	y: Tensor
-	class_names: list[str] | None = None
+    Attributes:
+        x: Input features tensor
+        y: Target values tensor
+        class_names: Optional mapping of class indices to names (e.g., ['cat', 'dog'])
+        categories: Texts replaced by numbers in each text feature, by feature position. See ``load_csv``.
+    """
 
-	def __post_init__(self) -> None:
-		if len(self.x) != len(self.y):
-			raise ValueError("x and y must have the same number of samples")
+    x: Tensor
+    y: Tensor
+    class_names: list[str] | None = None
+    categories: dict[int, list[str]] | None = None
 
-	def __len__(self) -> int:
-		return len(self.x)
+    def __post_init__(self) -> None:
+        if len(self.x) != len(self.y):
+            raise ValueError("x and y must have the same number of samples")
 
-	def __getitem__(self, index: int | slice) -> tuple[Tensor, Tensor]:
-		return self.x[index], self.y[index]
+    def __len__(self) -> int:
+        return len(self.x)
 
-	def batches(self, batch_size: int, shuffle: bool = True) -> Iterator[tuple[Tensor, Tensor]]:
-		"""Yield mini-batches as ``(x_batch, y_batch)``."""
+    def __getitem__(self, index: int | slice) -> tuple[Tensor, Tensor]:
+        return self.x[index], self.y[index]
 
-		if batch_size <= 0:
-			raise ValueError("batch_size must be > 0")
+    def batches(self, batch_size: int, shuffle: bool = True) -> Iterator[tuple[Tensor, Tensor]]:
+        """Yield mini-batches as ``(x_batch, y_batch)``."""
 
-		indices = np.arange(len(self))
-		if shuffle:
-			np.random.shuffle(indices)
+        if batch_size <= 0:
+            raise ValueError("batch_size must be > 0")
 
-		for start in range(0, len(indices), batch_size):
-			batch_indices = indices[start : start + batch_size]
-			yield self.x[batch_indices], self.y[batch_indices]
+        indices = np.arange(len(self))
+        if shuffle:
+            np.random.shuffle(indices)
+
+        for start in range(0, len(indices), batch_size):
+            batch_indices = indices[start : start + batch_size]
+            yield self.x[batch_indices], self.y[batch_indices]
 
 
-def _numeric(column: np.ndarray, dtype: np.dtype) -> np.ndarray:
-	"""Convert a text column to numbers, empty cells to NaN. Raises ValueError if it holds text."""
+def _to_numbers(column: np.ndarray, dtype: np.dtype) -> np.ndarray | None:
+    """Convert a text column to numbers, empty cells to NaN. Returns None if it holds text."""
 
-	empty = np.char.strip(column) == ""
-	if not empty.all():
-		column = np.where(empty, "nan", column)
-	return column.astype(dtype).reshape(-1, 1)
+    empty = np.char.strip(column) == ""
+    if not empty.all():
+        column = np.where(empty, "nan", column)
+    try:
+        return column.astype(dtype)
+    except ValueError:
+        return None
+
+
+def _to_codes(column: np.ndarray, names: list[str]) -> np.ndarray:
+    """Replace each text by its position in ``names``, which is sorted."""
+
+    unknown = sorted(set(column.tolist()) - set(names))
+    if unknown:
+        raise ValueError(f"Unknown categories: {unknown}. Known categories: {names}")
+    return np.searchsorted(names, column)
+
+
+def _column_indices(columns: int | Iterable[int], n_columns: int, name: str) -> list[int]:
+    """Turn one or several column numbers, possibly counted from the end, into positions."""
+
+    columns = [columns] if isinstance(columns, int) else list(columns)
+    if any(not -n_columns <= column < n_columns for column in columns):
+        raise IndexError(f"{name} column index out of range")
+    columns = [column % n_columns for column in columns]
+    if len(set(columns)) != len(columns):
+        raise ValueError(f"{name}_columns contains duplicates")
+    return columns
 
 
 def load_csv(
-	file_path: str | Path,
-	target_columns: int | list[int] | tuple[int, ...] | None = -1,
-	delimiter: str = ",",
-	skip_header: bool = False,
-	dtype: type | np.dtype = np.float64,
-	id_columns: int | list[int] | tuple[int, ...] | None = None,
+    file_path: str | Path,
+    target_columns: int | list[int] | tuple[int, ...] | None = -1,
+    delimiter: str = ",",
+    skip_header: bool = False,
+    dtype: type | np.dtype = np.float64,
+    id_columns: int | list[int] | tuple[int, ...] | None = None,
+    categories: dict[int, list[str]] | None = None,
 ) -> Dataset:
-	"""Load a CSV file and return a ``Dataset``.
+    """Load a CSV file and return a ``Dataset``.
 
-	By default, the last column is treated as target and all others as features.
-	ID columns (if specified) are dropped before any processing.
-	
-	If target_columns=None, all columns (except id_columns) are treated as features,
-	and a dummy target column of zeros is created.
+    By default, the last column is treated as target and all others as features.
+    ID columns (if specified) are dropped before any processing.
 
-	An empty cell in a column of numbers becomes NaN.
-	"""
+    If target_columns=None, all columns (except id_columns) are treated as features,
+    and a dummy target column of zeros is created.
 
-	path = Path(file_path)
-	if not path.exists():
-		raise FileNotFoundError(f"CSV file not found: {path}")
+    An empty cell in a column of numbers becomes NaN. Text features become numbers,
+    and text targets one-hot classes. The numbers depend on the texts found in the
+    file: to load a second file for the same model, pass the ``categories`` of the
+    first dataset, so that each text keeps its number.
+    """
 
-	data = np.genfromtxt(
-		path,
-		delimiter=delimiter,
-		dtype=str,
-		comments=None,
-		skip_header=1 if skip_header else 0,
-		ndmin=2,
-	)
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"CSV file not found: {path}")
 
-	if data.shape[1] < 2:
-		raise ValueError("CSV must contain at least 2 columns")
+    data = np.genfromtxt(
+        path,
+        delimiter=delimiter,
+        dtype=str,
+        comments=None,
+        skip_header=1 if skip_header else 0,
+        ndmin=2,
+    )
+    n_columns = data.shape[1]
+    if n_columns < 2:
+        raise ValueError("CSV must contain at least 2 columns")
 
-	n_cols_original = data.shape[1]
+    ids = [] if id_columns is None else _column_indices(id_columns, n_columns, "id")
+    targets = [] if target_columns is None else _column_indices(target_columns, n_columns, "target")
+    if target_columns is not None and not targets:
+        raise ValueError("target_columns cannot be empty")
+    if set(ids) & set(targets):
+        raise ValueError("A column cannot be both an ID and a target")
+    features = [column for column in range(n_columns) if column not in ids + targets]
+    if not features:
+        raise ValueError("No feature columns left after selecting targets")
 
-	if id_columns is not None:
-		if isinstance(id_columns, int):
-			id_indices = [id_columns]
-		else:
-			id_indices = list(id_columns)
+    dtype = np.dtype(dtype)
+    can_encode = np.issubdtype(dtype, np.floating)
 
-		normalized_ids: list[int] = []
-		for idx in id_indices:
-			normalized = idx if idx >= 0 else n_cols_original + idx
-			if normalized < 0 or normalized >= n_cols_original:
-				raise IndexError("id column index out of range")
-			normalized_ids.append(normalized)
+    known = categories or {}
+    found: dict[int, list[str]] = {}
+    x = np.empty((len(data), len(features)), dtype=dtype)
+    for position, column in enumerate(features):
+        numbers = None if position in known else _to_numbers(data[:, column], dtype)
+        if numbers is None:
+            if not can_encode:
+                raise ValueError("String feature columns require a floating dtype for label encoding")
+            if categories is not None and position not in known:
+                raise ValueError(f"Feature {position} holds text, but has no known categories")
+            found[position] = known.get(position) or np.unique(data[:, column]).tolist()
+            numbers = _to_codes(data[:, column], found[position])
+        x[:, position] = numbers
 
-		if len(set(normalized_ids)) != len(normalized_ids):
-			raise ValueError("id_columns contains duplicates")
+    if not targets:
+        return Dataset(Tensor(x), Tensor.zeros((len(data), 1), dtype=dtype), categories=found)
 
-		keep_indices = [i for i in range(n_cols_original) if i not in normalized_ids]
-		data = data[:, keep_indices]
+    class_names: list[str] | None = None
+    target_blocks: list[np.ndarray] = []
+    for column in targets:
+        numbers = _to_numbers(data[:, column], dtype)
+        if numbers is not None:
+            target_blocks.append(numbers.reshape(-1, 1))
+            continue
+        if not can_encode:
+            raise ValueError("String target columns require a floating dtype for one-hot encoding")
+        names, classes = np.unique(data[:, column], return_inverse=True)
+        target_blocks.append(np.eye(len(names), dtype=dtype)[classes])
+        # Class names come from the first text target.
+        class_names = class_names or names.tolist()
 
-		def remap_indices(orig_indices: list[int], drop_set: set[int], orig_cols: int) -> list[int]:
-			"""Normalize indices to original columns, then remap to new columns after dropping."""
-			normalized = []
-			for idx in orig_indices:
-				norm = idx if idx >= 0 else orig_cols + idx
-				if norm < 0 or norm >= orig_cols:
-					raise IndexError("target column index out of range")
-				normalized.append(norm)
-			
-			remapped = []
-			for idx in normalized:
-				count_before = sum(1 for d in drop_set if d < idx)
-				remapped.append(idx - count_before)
-			return remapped
-
-		# Handle target_columns=None case when id_columns exist
-		if target_columns is not None:
-			if isinstance(target_columns, int):
-				target_indices = remap_indices([target_columns], set(normalized_ids), n_cols_original)
-			else:
-				target_indices = remap_indices(list(target_columns), set(normalized_ids), n_cols_original)
-		else:
-			target_indices = None
-	else:
-		if target_columns is not None:
-			if isinstance(target_columns, int):
-				target_indices = [target_columns]
-			else:
-				target_indices = list(target_columns)
-		else:
-			target_indices = None
-
-	# Handle case where target_columns=None (inference mode)
-	if target_indices is None:
-		# All columns are features, create dummy target
-		output_dtype = np.dtype(dtype)
-		feature_blocks: list[np.ndarray] = []
-		for col in range(data.shape[1]):
-			column = data[:, col]
-			try:
-				numeric_column = _numeric(column, output_dtype)
-				feature_blocks.append(numeric_column)
-			except ValueError:
-				if not np.issubdtype(output_dtype, np.floating):
-					raise ValueError(
-						"String feature columns require a floating dtype for label encoding"
-					)
-				_, encoded = np.unique(column, return_inverse=True)
-				feature_blocks.append(encoded.astype(output_dtype).reshape(-1, 1))
-
-		x_np = np.concatenate(feature_blocks, axis=1)
-		y_np = np.zeros((data.shape[0], 1), dtype=output_dtype)  # Dummy target
-		x = Tensor(x_np)
-		y = Tensor(y_np)
-		return Dataset(x, y, class_names=None)
-	
-	if not target_indices:
-		raise ValueError("target_columns cannot be empty")
-
-	normalized_targets: list[int] = []
-	n_cols = data.shape[1]
-	
-	if id_columns is None:
-		# Only normalize if we haven't already done so above
-		for idx in target_indices:
-			normalized = idx if idx >= 0 else n_cols + idx
-			if normalized < 0 or normalized >= n_cols:
-				raise IndexError("target column index out of range")
-			normalized_targets.append(normalized)
-	else:
-		# Already normalized and remapped above
-		normalized_targets = target_indices
-
-	if len(set(normalized_targets)) != len(normalized_targets):
-		raise ValueError("target_columns contains duplicates")
-
-	target_set = set(normalized_targets)
-	feature_indices = [i for i in range(n_cols) if i not in target_set]
-	if not feature_indices:
-		raise ValueError("No feature columns left after selecting targets")
-
-	feature_data = data[:, feature_indices]
-	target_data = data[:, normalized_targets]
-
-	if feature_data.ndim == 1:
-		feature_data = feature_data.reshape(-1, 1)
-
-	output_dtype = np.dtype(dtype)
-	allow_one_hot = np.issubdtype(output_dtype, np.floating)
-
-	feature_blocks: list[np.ndarray] = []
-	for col in range(feature_data.shape[1]):
-		column = feature_data[:, col]
-		try:
-			numeric_column = _numeric(column, output_dtype)
-			feature_blocks.append(numeric_column)
-		except ValueError:
-			if not allow_one_hot:
-				raise ValueError(
-					"String feature columns require a floating dtype for label encoding"
-				)
-			_, encoded = np.unique(column, return_inverse=True)
-			feature_blocks.append(encoded.astype(output_dtype).reshape(-1, 1))
-
-	x_np = np.concatenate(feature_blocks, axis=1)
-
-	if target_data.ndim == 1:
-		target_data = target_data.reshape(-1, 1)
-
-	target_blocks: list[np.ndarray] = []
-	class_names_list: list[str] | None = None
-	
-	for col in range(target_data.shape[1]):
-		column = target_data[:, col]
-		try:
-			numeric_column = _numeric(column, output_dtype)
-			target_blocks.append(numeric_column)
-		except ValueError:
-			if not allow_one_hot:
-				raise ValueError(
-					"String target columns require a floating dtype for one-hot encoding"
-				)
-			unique_values, encoded = np.unique(column, return_inverse=True)
-			one_hot = np.zeros((target_data.shape[0], len(unique_values)), dtype=output_dtype)
-			one_hot[np.arange(target_data.shape[0]), encoded] = 1.0
-			target_blocks.append(one_hot)
-			
-			# Save class names from first target column
-			if class_names_list is None:
-				class_names_list = sorted(list(unique_values))
-
-	y_np = np.concatenate(target_blocks, axis=1)
-
-	x = Tensor(x_np)
-	y = Tensor(y_np)
-	return Dataset(x, y, class_names=class_names_list)
+    y = np.concatenate(target_blocks, axis=1)
+    return Dataset(Tensor(x), Tensor(y), class_names=class_names, categories=found)
 
 
 def train_val_split(
-	dataset: Dataset,
-	val_ratio: float = 0.2,
-	shuffle: bool = True,
+    dataset: Dataset,
+    val_ratio: float = 0.2,
+    shuffle: bool = True,
 ) -> tuple[Dataset, Dataset]:
-	"""Split a dataset into train and validation datasets."""
+    """Split a dataset into train and validation datasets."""
 
-	if not isinstance(dataset, Dataset):
-		raise TypeError("dataset must be a Dataset instance")
-	if not 0.0 < val_ratio < 1.0:
-		raise ValueError("val_ratio must be between 0 and 1")
+    if not isinstance(dataset, Dataset):
+        raise TypeError("dataset must be a Dataset instance")
+    if not 0.0 < val_ratio < 1.0:
+        raise ValueError("val_ratio must be between 0 and 1")
 
-	indices = np.arange(len(dataset))
-	if shuffle:
-		np.random.shuffle(indices)
+    indices = np.arange(len(dataset))
+    if shuffle:
+        np.random.shuffle(indices)
 
-	val_size = int(len(indices) * val_ratio)
-	val_indices = indices[:val_size]
-	train_indices = indices[val_size:]
+    val_size = int(len(indices) * val_ratio)
+    val_indices = indices[:val_size]
+    train_indices = indices[val_size:]
 
-	train_dataset = Dataset(dataset.x[train_indices], dataset.y[train_indices], class_names=dataset.class_names)
-	val_dataset = Dataset(dataset.x[val_indices], dataset.y[val_indices], class_names=dataset.class_names)
-	return train_dataset, val_dataset
+    train_dataset, val_dataset = (
+        Dataset(dataset.x[rows], dataset.y[rows], class_names=dataset.class_names, categories=dataset.categories)
+        for rows in (train_indices, val_indices)
+    )
+    return train_dataset, val_dataset

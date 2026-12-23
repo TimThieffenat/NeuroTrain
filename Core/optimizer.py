@@ -1,8 +1,9 @@
 """Optimizers for the neural network framework."""
 
 import math
-from abc import ABC
-from typing import Iterable
+from abc import ABC, abstractmethod
+from typing import Iterable, Iterator
+
 import numpy as np
 
 from Core.tensor import Tensor
@@ -50,15 +51,18 @@ class Optimizer(ABC):
         """Clear gradients stored on every parameter."""
 
         for parameter in self.parameters:
-            if hasattr(parameter, "zero_grad"):
-                parameter.zero_grad()
-            else:
-                parameter.grad = None
+            parameter.zero_grad()
 
+    @abstractmethod
     def step(self) -> None:
-        """Update parameters in place."""
+        """Move every parameter according to its gradient."""
 
-        raise NotImplementedError
+    def _gradients(self) -> Iterator[tuple[Tensor, np.ndarray]]:
+        """Every parameter that has a gradient, with it."""
+
+        for parameter in self.parameters:
+            if parameter.grad is not None:
+                yield parameter, parameter.grad
 
     def state_dict(self) -> dict:
         """Everything needed to resume training, ready for JSON."""
@@ -82,19 +86,10 @@ class Optimizer(ABC):
             if isinstance(value, list):
                 value = {
                     id(parameter): np.asarray(array, dtype=parameter.dtype)
-                    for parameter, array in zip(self.parameters, value)
+                    for parameter, array in zip(self.parameters, value, strict=True)
                     if array is not None
                 }
             setattr(self, name, value)
-
-    @staticmethod
-    def _get_grad(parameter: Tensor) -> np.ndarray | None:
-        grad = getattr(parameter, "grad", None)
-        if grad is None:
-            return None
-        if isinstance(grad, Tensor):
-            return grad.numpy()
-        return np.asarray(grad)
 
 
 class SGD(Optimizer):
@@ -128,16 +123,9 @@ class SGD(Optimizer):
         self._velocity: dict[int, np.ndarray] = {}
 
     def step(self) -> None:
-        for parameter in self.parameters:
-            grad = self._get_grad(parameter)
-            if grad is None:
-                continue
-
+        for parameter, grad in self._gradients():
             if self.momentum:
-                velocity = self._velocity.get(id(parameter))
-                if velocity is None:
-                    velocity = np.zeros_like(parameter.data)
-                velocity = self.momentum * velocity + grad
+                velocity = self.momentum * self._velocity.get(id(parameter), 0.0) + grad
                 self._velocity[id(parameter)] = velocity
                 update = grad + self.momentum * velocity if self.nesterov else velocity
             else:
@@ -183,25 +171,16 @@ class Adam(Optimizer):
     def step(self) -> None:
         self._step_count += 1
 
-        for parameter in self.parameters:
-            grad = self._get_grad(parameter)
-            if grad is None:
-                continue
-
-            parameter_id = id(parameter)
-            first_moment = self._first_moment.get(parameter_id, np.zeros_like(parameter.data))
-            second_moment = self._second_moment.get(parameter_id, np.zeros_like(parameter.data))
-
-            first_moment = self.beta1 * first_moment + (1.0 - self.beta1) * grad
-            second_moment = self.beta2 * second_moment + (1.0 - self.beta2) * (grad * grad)
+        for parameter, grad in self._gradients():
+            first_moment = self.beta1 * self._first_moment.get(id(parameter), 0.0) + (1.0 - self.beta1) * grad
+            second_moment = self.beta2 * self._second_moment.get(id(parameter), 0.0) + (1.0 - self.beta2) * (grad * grad)
+            self._first_moment[id(parameter)] = first_moment
+            self._second_moment[id(parameter)] = second_moment
 
             first_moment_hat = first_moment / (1.0 - self.beta1 ** self._step_count)
             second_moment_hat = second_moment / (1.0 - self.beta2 ** self._step_count)
 
             parameter.data = parameter.data - self.lr * first_moment_hat / (np.sqrt(second_moment_hat) + self.eps)
-
-            self._first_moment[parameter_id] = first_moment
-            self._second_moment[parameter_id] = second_moment
 
 
 class AdaGrad(Optimizer):
@@ -224,11 +203,7 @@ class AdaGrad(Optimizer):
         self._squares: dict[int, np.ndarray] = {}
 
     def step(self) -> None:
-        for parameter in self.parameters:
-            grad = self._get_grad(parameter)
-            if grad is None:
-                continue
-
+        for parameter, grad in self._gradients():
             squares = self._squares.get(id(parameter), 0.0) + grad * grad
             self._squares[id(parameter)] = squares
             parameter.data = parameter.data - self.lr * grad / (np.sqrt(squares) + self.eps)
@@ -257,11 +232,7 @@ class RMSProp(Optimizer):
         self._squares: dict[int, np.ndarray] = {}
 
     def step(self) -> None:
-        for parameter in self.parameters:
-            grad = self._get_grad(parameter)
-            if grad is None:
-                continue
-
+        for parameter, grad in self._gradients():
             squares = self.decay * self._squares.get(id(parameter), 0.0) + (1.0 - self.decay) * grad * grad
             self._squares[id(parameter)] = squares
             parameter.data = parameter.data - self.lr * grad / (np.sqrt(squares) + self.eps)
@@ -290,11 +261,7 @@ class Lion(Optimizer):
         self._memory: dict[int, np.ndarray] = {}
 
     def step(self) -> None:
-        for parameter in self.parameters:
-            grad = self._get_grad(parameter)
-            if grad is None:
-                continue
-
+        for parameter, grad in self._gradients():
             memory = self._memory.get(id(parameter), 0.0)
             direction = np.sign(self.beta1 * memory + (1.0 - self.beta1) * grad)
             self._memory[id(parameter)] = self.beta2 * memory + (1.0 - self.beta2) * grad

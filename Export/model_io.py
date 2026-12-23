@@ -13,14 +13,15 @@ from Core.convolution import Conv2D, Flatten, MaxPool2D
 from Core.dropout import Dropout
 from Core.layer import Activation, Layer, Linear
 from Core.model import Model, NeuralNetwork
-from Core.normalization import BatchNorm, LayerNorm, InstanceNorm
+from Core.normalization import BatchNorm, InstanceNorm, LayerNorm
 from Core.recurrent import GRU
 from Core.tensor import Tensor
 from Neighbors.knn import KNeighborsClassifier
 from Reduction.pca import PCA
-from Tree.decision_tree import DecisionTreeClassifier, TreeNode
+from Tree.cart import TreeNode
+from Tree.decision_tree import DecisionTreeClassifier
 from Tree.random_forest import RandomForestClassifier
-from Tree.regression_tree import RegressionTreeNode, RegressionTreeRegressor
+from Tree.regression_tree import RegressionTreeRegressor
 from Tree.xgboost import XGBoostClassifier
 
 _FORMAT_VERSION = "neurotrain-model-v1"
@@ -94,18 +95,9 @@ def _serialize_layer(layer: Layer) -> dict[str, Any]:
             "running_var": layer.running_var.tolist(),
         }
 
-    if isinstance(layer, LayerNorm):
+    if isinstance(layer, (LayerNorm, InstanceNorm)):
         return {
-            "type": "LayerNorm",
-            "num_features": layer.num_features,
-            "eps": layer.eps,
-            "gamma": layer.gamma.numpy().tolist(),
-            "beta": layer.beta.numpy().tolist(),
-        }
-
-    if isinstance(layer, InstanceNorm):
-        return {
-            "type": "InstanceNorm",
+            "type": type(layer).__name__,
             "num_features": layer.num_features,
             "eps": layer.eps,
             "gamma": layer.gamma.numpy().tolist(),
@@ -115,21 +107,22 @@ def _serialize_layer(layer: Layer) -> dict[str, Any]:
     raise ValueError(f"Unsupported layer type for serialization: {type(layer).__name__}")
 
 
+def _parameter(values: list) -> Tensor:
+    return Tensor(np.asarray(values, dtype=float), requires_grad=True)
+
+
 def _deserialize_layer(payload: dict[str, Any]) -> Layer:
     layer_type = payload.get("type")
 
     if layer_type == "Linear":
         layer = Linear(
-            in_features=int(payload["in_features"]),
-            out_features=int(payload["out_features"]),
-            bias=bool(payload.get("use_bias", True)),
+            payload["in_features"],
+            payload["out_features"],
+            bias=payload.get("use_bias", True),
         )
-        layer.weight = Tensor(np.asarray(payload["weight"], dtype=float), requires_grad=True)
-
-        if payload.get("use_bias", True):
-            layer.bias = Tensor(np.asarray(payload["bias"], dtype=float), requires_grad=True)
-        else:
-            layer.bias = None
+        layer.weight = _parameter(payload["weight"])
+        if layer.bias is not None:
+            layer.bias = _parameter(payload["bias"])
         return layer
 
     if layer_type == "Activation":
@@ -151,9 +144,9 @@ def _deserialize_layer(payload: dict[str, Any]) -> Layer:
             padding=payload["padding"],
             bias=payload["bias"] is not None,
         )
-        layer.weight = Tensor(np.asarray(payload["weight"], dtype=float), requires_grad=True)
+        layer.weight = _parameter(payload["weight"])
         if layer.bias is not None:
-            layer.bias = Tensor(np.asarray(payload["bias"], dtype=float), requires_grad=True)
+            layer.bias = _parameter(payload["bias"])
         return layer
 
     if layer_type == "MaxPool2D":
@@ -170,331 +163,179 @@ def _deserialize_layer(payload: dict[str, Any]) -> Layer:
 
     if layer_type == "BatchNorm":
         layer = BatchNorm(
-            num_features=int(payload["num_features"]),
-            eps=float(payload.get("eps", 1e-5)),
-            momentum=float(payload.get("momentum", 0.9)),
+            payload["num_features"],
+            eps=payload.get("eps", 1e-5),
+            momentum=payload.get("momentum", 0.9),
         )
-        layer.gamma = Tensor(np.asarray(payload["gamma"], dtype=float), requires_grad=True)
-        layer.beta = Tensor(np.asarray(payload["beta"], dtype=float), requires_grad=True)
+        layer.gamma = _parameter(payload["gamma"])
+        layer.beta = _parameter(payload["beta"])
         layer.running_mean = np.asarray(payload["running_mean"], dtype=float)
         layer.running_var = np.asarray(payload["running_var"], dtype=float)
         return layer
 
-    if layer_type == "LayerNorm":
-        layer = LayerNorm(
-            num_features=int(payload["num_features"]),
-            eps=float(payload.get("eps", 1e-5)),
-        )
-        layer.gamma = Tensor(np.asarray(payload["gamma"], dtype=float), requires_grad=True)
-        layer.beta = Tensor(np.asarray(payload["beta"], dtype=float), requires_grad=True)
-        return layer
-
-    if layer_type == "InstanceNorm":
-        layer = InstanceNorm(
-            num_features=int(payload["num_features"]),
-            eps=float(payload.get("eps", 1e-5)),
-        )
-        layer.gamma = Tensor(np.asarray(payload["gamma"], dtype=float), requires_grad=True)
-        layer.beta = Tensor(np.asarray(payload["beta"], dtype=float), requires_grad=True)
+    if layer_type in ("LayerNorm", "InstanceNorm"):
+        layer_class = LayerNorm if layer_type == "LayerNorm" else InstanceNorm
+        layer = layer_class(payload["num_features"], eps=payload.get("eps", 1e-5))
+        layer.gamma = _parameter(payload["gamma"])
+        layer.beta = _parameter(payload["beta"])
         return layer
 
     raise ValueError(f"Unsupported layer type in JSON: {layer_type}")
 
 
-def _serialize_tree_node(node: TreeNode | None) -> dict[str, Any] | None:
-    if node is None:
-        return None
+def _serialize_node(node: TreeNode, content: str) -> dict[str, Any]:
+    """Describe a tree from this node down. ``content`` is the name given to the value of the nodes."""
 
-    payload: dict[str, Any] = {
-        "is_leaf": bool(node.is_leaf),
-        "class_counts": None,
-        "feature_index": None,
-        "threshold": None,
-        "left": None,
-        "right": None,
+    return {
+        "is_leaf": node.is_leaf,
+        content: np.asarray(node.value, dtype=float).tolist(),
+        "feature_index": None if node.is_leaf else int(node.feature_index),
+        "threshold": None if node.is_leaf else float(node.threshold),
+        "left": None if node.is_leaf else _serialize_node(node.left, content),
+        "right": None if node.is_leaf else _serialize_node(node.right, content),
     }
 
-    if node.class_counts is not None:
-        payload["class_counts"] = np.asarray(node.class_counts, dtype=float).tolist()
 
-    if not node.is_leaf:
-        payload["feature_index"] = int(node.feature_index)
-        payload["threshold"] = float(node.threshold)
-        payload["left"] = _serialize_tree_node(node.left)
-        payload["right"] = _serialize_tree_node(node.right)
-
-    return payload
-
-
-def _deserialize_tree_node(payload: dict[str, Any] | None) -> TreeNode | None:
-    if payload is None:
-        return None
-
-    node = TreeNode()
-    node.is_leaf = bool(payload.get("is_leaf", False))
-
-    class_counts = payload.get("class_counts")
-    if class_counts is not None:
-        node.class_counts = np.asarray(class_counts, dtype=float)
-
-    if not node.is_leaf:
-        node.feature_index = int(payload["feature_index"])
-        node.threshold = float(payload["threshold"])
-        node.left = _deserialize_tree_node(payload.get("left"))
-        node.right = _deserialize_tree_node(payload.get("right"))
-
+def _deserialize_node(payload: dict[str, Any], content: str) -> TreeNode:
+    value = payload[content]
+    node = TreeNode(np.asarray(value, dtype=float) if isinstance(value, list) else value)
+    if not payload["is_leaf"]:
+        node.is_leaf = False
+        node.feature_index = payload["feature_index"]
+        node.threshold = payload["threshold"]
+        node.left = _deserialize_node(payload["left"], content)
+        node.right = _deserialize_node(payload["right"], content)
     return node
 
 
-def _serialize_regression_tree_node(
-    node: RegressionTreeNode | None,
-) -> dict[str, Any] | None:
-    if node is None:
-        return None
+def _params(model: Model, *names: str) -> dict[str, Any]:
+    """The options a model was created with, to create it again."""
 
-    payload: dict[str, Any] = {
-        "is_leaf": bool(node.is_leaf),
-        "value": None if node.value is None else float(node.value),
-        "feature_index": None,
-        "threshold": None,
-        "left": None,
-        "right": None,
-    }
-
-    if not node.is_leaf:
-        payload["feature_index"] = int(node.feature_index)
-        payload["threshold"] = float(node.threshold)
-        payload["left"] = _serialize_regression_tree_node(node.left)
-        payload["right"] = _serialize_regression_tree_node(node.right)
-
-    return payload
+    return {name: getattr(model, name) for name in names}
 
 
-def _deserialize_regression_tree_node(
-    payload: dict[str, Any] | None,
-) -> RegressionTreeNode | None:
-    if payload is None:
-        return None
-
-    node = RegressionTreeNode()
-    node.is_leaf = bool(payload.get("is_leaf", False))
-
-    value = payload.get("value")
-    if value is not None:
-        node.value = float(value)
-
-    if not node.is_leaf:
-        node.feature_index = int(payload["feature_index"])
-        node.threshold = float(payload["threshold"])
-        node.left = _deserialize_regression_tree_node(payload.get("left"))
-        node.right = _deserialize_regression_tree_node(payload.get("right"))
-
-    return node
-
-
-def _serialize_decision_tree_model(model: DecisionTreeClassifier) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted DecisionTreeClassifier")
-
+def _serialize_decision_tree(model: DecisionTreeClassifier) -> dict[str, Any]:
     return {
         "model_type": "DecisionTreeClassifier",
-        "params": {
-            "max_depth": model.max_depth,
-            "min_samples_split": model.min_samples_split,
-            "min_samples_leaf": model.min_samples_leaf,
-            "criterion": model.criterion,
-            "split_strategy": model.split_strategy,
-            "max_split_candidates": model.max_split_candidates,
-            "random_state": model.random_state,
-        },
-        "classes": np.asarray(model.classes_, dtype=int).tolist(),
-        "n_classes": int(model.n_classes_),
-        "root": _serialize_tree_node(model.root),
+        "params": _params(
+            model,
+            "max_depth",
+            "min_samples_split",
+            "min_samples_leaf",
+            "criterion",
+            "split_strategy",
+            "max_split_candidates",
+            "random_state",
+        ),
+        "classes": model.classes_.tolist(),
+        "n_classes": model.n_classes_,
+        "root": _serialize_node(model.root, "class_counts"),
     }
 
 
-def _deserialize_decision_tree_model(payload: dict[str, Any]) -> DecisionTreeClassifier:
-    params = payload.get("params", {})
-    model = DecisionTreeClassifier(
-        max_depth=params.get("max_depth"),
-        min_samples_split=int(params.get("min_samples_split", 2)),
-        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
-        criterion=str(params.get("criterion", "gini")),
-        split_strategy=str(params.get("split_strategy", "quantile")),
-        max_split_candidates=int(params.get("max_split_candidates", 128)),
-        random_state=params.get("random_state"),
-    )
-
-    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
-    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
-    model.root = _deserialize_tree_node(payload.get("root"))
+def _deserialize_decision_tree(payload: dict[str, Any]) -> DecisionTreeClassifier:
+    model = DecisionTreeClassifier(**payload["params"])
+    model.classes_ = np.asarray(payload["classes"], dtype=int)
+    model.n_classes_ = payload["n_classes"]
+    model.root = _deserialize_node(payload["root"], "class_counts")
     model._mark_fitted()
     return model
 
 
-def _serialize_random_forest_model(model: RandomForestClassifier) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted RandomForestClassifier")
-
-    trees_payload: list[dict[str, Any]] = []
-    for tree, feature_indices in zip(model.trees, model.feature_indices_per_tree):
-        trees_payload.append(
-            {
-                "feature_indices": np.asarray(feature_indices, dtype=int).tolist(),
-                "tree": _serialize_decision_tree_model(tree),
-            }
-        )
-
+def _serialize_random_forest(model: RandomForestClassifier) -> dict[str, Any]:
     return {
         "model_type": "RandomForestClassifier",
-        "params": {
-            "n_trees": model.n_trees,
-            "max_depth": model.max_depth,
-            "min_samples_split": model.min_samples_split,
-            "min_samples_leaf": model.min_samples_leaf,
-            "max_features": model.max_features,
-            "criterion": model.criterion,
-            "split_strategy": model.split_strategy,
-            "max_split_candidates": model.max_split_candidates,
-            "random_state": model.random_state,
-            "bootstrap": model.bootstrap,
-        },
-        "classes": np.asarray(model.classes_, dtype=int).tolist(),
-        "n_classes": int(model.n_classes_),
-        "trees": trees_payload,
+        "params": _params(
+            model,
+            "n_trees",
+            "max_depth",
+            "min_samples_split",
+            "min_samples_leaf",
+            "max_features",
+            "criterion",
+            "split_strategy",
+            "max_split_candidates",
+            "random_state",
+            "bootstrap",
+        ),
+        "classes": model.classes_.tolist(),
+        "n_classes": model.n_classes_,
+        "trees": [
+            {"feature_indices": feature_indices.tolist(), "tree": _serialize_decision_tree(tree)}
+            for tree, feature_indices in zip(model.trees, model.feature_indices_per_tree)
+        ],
     }
 
 
-def _serialize_regression_tree_model(model: RegressionTreeRegressor) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted RegressionTreeRegressor")
+def _deserialize_random_forest(payload: dict[str, Any]) -> RandomForestClassifier:
+    model = RandomForestClassifier(**payload["params"])
+    model.classes_ = np.asarray(payload["classes"], dtype=int)
+    model.n_classes_ = payload["n_classes"]
+    model.trees = [_deserialize_decision_tree(item["tree"]) for item in payload["trees"]]
+    model.feature_indices_per_tree = [np.asarray(item["feature_indices"], dtype=int) for item in payload["trees"]]
+    model._mark_fitted()
+    return model
 
+
+def _serialize_regression_tree(model: RegressionTreeRegressor) -> dict[str, Any]:
     return {
         "model_type": "RegressionTreeRegressor",
-        "params": {
-            "max_depth": model.max_depth,
-            "min_samples_split": model.min_samples_split,
-            "min_samples_leaf": model.min_samples_leaf,
-            "split_strategy": model.split_strategy,
-            "max_split_candidates": model.max_split_candidates,
-            "l2_regularization": model.l2_regularization,
-            "random_state": model.random_state,
-        },
-        "root": _serialize_regression_tree_node(model.root),
+        "params": _params(
+            model,
+            "max_depth",
+            "min_samples_split",
+            "min_samples_leaf",
+            "split_strategy",
+            "max_split_candidates",
+            "l2_regularization",
+            "random_state",
+        ),
+        "root": _serialize_node(model.root, "value"),
     }
 
 
-def _deserialize_regression_tree_model(payload: dict[str, Any]) -> RegressionTreeRegressor:
-    params = payload.get("params", {})
-    model = RegressionTreeRegressor(
-        max_depth=params.get("max_depth"),
-        min_samples_split=int(params.get("min_samples_split", 2)),
-        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
-        split_strategy=str(params.get("split_strategy", "quantile")),
-        max_split_candidates=int(params.get("max_split_candidates", 128)),
-        l2_regularization=float(params.get("l2_regularization", 0.0)),
-        random_state=params.get("random_state"),
-    )
-
-    model.root = _deserialize_regression_tree_node(payload.get("root"))
+def _deserialize_regression_tree(payload: dict[str, Any]) -> RegressionTreeRegressor:
+    model = RegressionTreeRegressor(**payload["params"])
+    model.root = _deserialize_node(payload["root"], "value")
     model._mark_fitted()
     return model
 
 
-def _serialize_xgboost_model(model: XGBoostClassifier) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted XGBoostClassifier")
-
-    boosters_payload: list[list[dict[str, Any]]] = []
-    for class_boosters in model.boosters_:
-        boosters_payload.append(
-            [_serialize_regression_tree_model(tree) for tree in class_boosters]
-        )
-
+def _serialize_xgboost(model: XGBoostClassifier) -> dict[str, Any]:
     return {
         "model_type": "XGBoostClassifier",
-        "params": {
-            "n_rounds": model.n_rounds,
-            "learning_rate": model.learning_rate,
-            "max_depth": model.max_depth,
-            "min_samples_split": model.min_samples_split,
-            "min_samples_leaf": model.min_samples_leaf,
-            "subsample": model.subsample,
-            "split_strategy": model.split_strategy,
-            "max_split_candidates": model.max_split_candidates,
-            "l2_regularization": model.l2_regularization,
-            "random_state": model.random_state,
-            "verbose": model.verbose,
-        },
-        "classes": np.asarray(model.classes_, dtype=int).tolist(),
-        "n_classes": int(model.n_classes_),
-        "base_scores": np.asarray(model.base_scores_, dtype=float).tolist(),
-        "boosters": boosters_payload,
+        "params": _params(
+            model,
+            "n_rounds",
+            "learning_rate",
+            "max_depth",
+            "min_samples_split",
+            "min_samples_leaf",
+            "subsample",
+            "split_strategy",
+            "max_split_candidates",
+            "l2_regularization",
+            "random_state",
+            "verbose",
+        ),
+        "classes": model.classes_.tolist(),
+        "n_classes": model.n_classes_,
+        "base_scores": model.base_scores_.tolist(),
+        "boosters": [[_serialize_regression_tree(tree) for tree in trees] for trees in model.boosters_],
     }
 
 
-def _deserialize_random_forest_model(payload: dict[str, Any]) -> RandomForestClassifier:
-    params = payload.get("params", {})
-    model = RandomForestClassifier(
-        n_trees=int(params.get("n_trees", 100)),
-        max_depth=params.get("max_depth"),
-        min_samples_split=int(params.get("min_samples_split", 2)),
-        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
-        max_features=params.get("max_features", "sqrt"),
-        criterion=str(params.get("criterion", "gini")),
-        split_strategy=str(params.get("split_strategy", "quantile")),
-        max_split_candidates=int(params.get("max_split_candidates", 128)),
-        random_state=params.get("random_state"),
-        bootstrap=bool(params.get("bootstrap", True)),
-    )
-
-    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
-    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
-
-    trees_payload = payload.get("trees", [])
-    model.trees = []
-    model.feature_indices_per_tree = []
-    for item in trees_payload:
-        model.feature_indices_per_tree.append(np.asarray(item["feature_indices"], dtype=int))
-        model.trees.append(_deserialize_decision_tree_model(item["tree"]))
-
+def _deserialize_xgboost(payload: dict[str, Any]) -> XGBoostClassifier:
+    model = XGBoostClassifier(**payload["params"])
+    model.classes_ = np.asarray(payload["classes"], dtype=int)
+    model.n_classes_ = payload["n_classes"]
+    model.base_scores_ = np.asarray(payload["base_scores"], dtype=np.float32)
+    model.boosters_ = [[_deserialize_regression_tree(tree) for tree in trees] for trees in payload["boosters"]]
     model._mark_fitted()
     return model
 
 
-def _deserialize_xgboost_model(payload: dict[str, Any]) -> XGBoostClassifier:
-    params = payload.get("params", {})
-    model = XGBoostClassifier(
-        n_rounds=int(params.get("n_rounds", 50)),
-        learning_rate=float(params.get("learning_rate", 0.1)),
-        max_depth=params.get("max_depth"),
-        min_samples_split=int(params.get("min_samples_split", 2)),
-        min_samples_leaf=int(params.get("min_samples_leaf", 1)),
-        subsample=float(params.get("subsample", 1.0)),
-        split_strategy=str(params.get("split_strategy", "quantile")),
-        max_split_candidates=int(params.get("max_split_candidates", 128)),
-        l2_regularization=float(params.get("l2_regularization", 1.0)),
-        random_state=params.get("random_state"),
-        verbose=bool(params.get("verbose", False)),
-    )
-
-    model.classes_ = np.asarray(payload.get("classes", []), dtype=int)
-    model.n_classes_ = int(payload.get("n_classes", len(model.classes_)))
-    model.base_scores_ = np.asarray(payload.get("base_scores", []), dtype=np.float32)
-    model.boosters_ = []
-    for class_boosters in payload.get("boosters", []):
-        model.boosters_.append(
-            [_deserialize_regression_tree_model(tree_payload) for tree_payload in class_boosters]
-        )
-
-    model._mark_fitted()
-    return model
-
-
-def _serialize_knn_model(model: KNeighborsClassifier) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted KNeighborsClassifier")
-
+def _serialize_knn(model: KNeighborsClassifier) -> dict[str, Any]:
     return {
         "model_type": "KNeighborsClassifier",
         "k": model.k,
@@ -504,7 +345,7 @@ def _serialize_knn_model(model: KNeighborsClassifier) -> dict[str, Any]:
     }
 
 
-def _deserialize_knn_model(payload: dict[str, Any]) -> KNeighborsClassifier:
+def _deserialize_knn(payload: dict[str, Any]) -> KNeighborsClassifier:
     model = KNeighborsClassifier(k=payload["k"])
     model.n_classes_ = payload["n_classes"]
     model.x_ = np.asarray(payload["x"], dtype=float)
@@ -513,10 +354,7 @@ def _deserialize_knn_model(payload: dict[str, Any]) -> KNeighborsClassifier:
     return model
 
 
-def _serialize_kmeans_model(model: KMeans) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted KMeans")
-
+def _serialize_kmeans(model: KMeans) -> dict[str, Any]:
     return {
         "model_type": "KMeans",
         "k": model.k,
@@ -527,7 +365,7 @@ def _serialize_kmeans_model(model: KMeans) -> dict[str, Any]:
     }
 
 
-def _deserialize_kmeans_model(payload: dict[str, Any]) -> KMeans:
+def _deserialize_kmeans(payload: dict[str, Any]) -> KMeans:
     model = KMeans(k=payload["k"], max_iter=payload["max_iter"], random_state=payload["random_state"])
     model.inertia_ = payload["inertia"]
     model.history_ = [np.asarray(centers, dtype=float) for centers in payload["history"]]
@@ -536,10 +374,7 @@ def _deserialize_kmeans_model(payload: dict[str, Any]) -> KMeans:
     return model
 
 
-def _serialize_dbscan_model(model: DBSCAN) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted DBSCAN")
-
+def _serialize_dbscan(model: DBSCAN) -> dict[str, Any]:
     return {
         "model_type": "DBSCAN",
         "eps": model.eps,
@@ -552,7 +387,7 @@ def _serialize_dbscan_model(model: DBSCAN) -> dict[str, Any]:
     }
 
 
-def _deserialize_dbscan_model(payload: dict[str, Any]) -> DBSCAN:
+def _deserialize_dbscan(payload: dict[str, Any]) -> DBSCAN:
     model = DBSCAN(eps=payload["eps"], min_samples=payload["min_samples"])
     model.n_clusters_ = payload["n_clusters"]
     model.x_ = np.asarray(payload["x"], dtype=float)
@@ -563,10 +398,7 @@ def _deserialize_dbscan_model(payload: dict[str, Any]) -> DBSCAN:
     return model
 
 
-def _serialize_pca_model(model: PCA) -> dict[str, Any]:
-    if not model.is_fitted:
-        raise ValueError("Cannot serialize an unfitted PCA")
-
+def _serialize_pca(model: PCA) -> dict[str, Any]:
     return {
         "model_type": "PCA",
         "mean": model.mean_.tolist(),
@@ -575,7 +407,7 @@ def _serialize_pca_model(model: PCA) -> dict[str, Any]:
     }
 
 
-def _deserialize_pca_model(payload: dict[str, Any]) -> PCA:
+def _deserialize_pca(payload: dict[str, Any]) -> PCA:
     model = PCA(n_components=len(payload["components"]))
     model.mean_ = np.asarray(payload["mean"], dtype=float)
     model.components_ = np.asarray(payload["components"], dtype=float)
@@ -584,66 +416,61 @@ def _deserialize_pca_model(payload: dict[str, Any]) -> PCA:
     return model
 
 
+# How to save and load each type of model.
+_ESTIMATORS = {
+    DecisionTreeClassifier: (_serialize_decision_tree, _deserialize_decision_tree),
+    RandomForestClassifier: (_serialize_random_forest, _deserialize_random_forest),
+    RegressionTreeRegressor: (_serialize_regression_tree, _deserialize_regression_tree),
+    XGBoostClassifier: (_serialize_xgboost, _deserialize_xgboost),
+    KNeighborsClassifier: (_serialize_knn, _deserialize_knn),
+    KMeans: (_serialize_kmeans, _deserialize_kmeans),
+    DBSCAN: (_serialize_dbscan, _deserialize_dbscan),
+    PCA: (_serialize_pca, _deserialize_pca),
+}
+
+
 def model_to_dict(model: Model) -> dict[str, Any]:
     """Describe a model (architecture and weights) with JSON types only."""
 
     if isinstance(model, NeuralNetwork):
-        # Dropout is a training-time regularization layer and should not be persisted.
-        layers_payload = [
-            _serialize_layer(layer)
-            for layer in model.layers
-            if not isinstance(layer, Dropout)
-        ]
-        payload = {
+        return {
             "format": _FORMAT_VERSION,
             "model_type": "NeuralNetwork",
             "model_class": model.__class__.__name__,
-            "layers": layers_payload,
+            # Dropout is a training-time regularization layer and should not be persisted.
+            "layers": [_serialize_layer(layer) for layer in model.layers if not isinstance(layer, Dropout)],
         }
-    elif isinstance(model, KNeighborsClassifier):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_knn_model(model),
-        }
-    elif isinstance(model, KMeans):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_kmeans_model(model),
-        }
-    elif isinstance(model, DBSCAN):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_dbscan_model(model),
-        }
-    elif isinstance(model, PCA):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_pca_model(model),
-        }
-    elif isinstance(model, RandomForestClassifier):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_random_forest_model(model),
-        }
-    elif isinstance(model, XGBoostClassifier):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_xgboost_model(model),
-        }
-    elif isinstance(model, RegressionTreeRegressor):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_regression_tree_model(model),
-        }
-    elif isinstance(model, DecisionTreeClassifier):
-        payload = {
-            "format": _FORMAT_VERSION,
-            **_serialize_decision_tree_model(model),
-        }
-    else:
-        raise ValueError(f"Unsupported model type for serialization: {type(model).__name__}")
 
-    return payload
+    for estimator, (serialize, _) in _ESTIMATORS.items():
+        if isinstance(model, estimator):
+            if not model.is_fitted:
+                raise ValueError(f"Cannot serialize an unfitted {estimator.__name__}")
+            return {"format": _FORMAT_VERSION, **serialize(model)}
+
+    raise ValueError(f"Unsupported model type for serialization: {type(model).__name__}")
+
+
+def model_from_dict(payload: dict[str, Any]) -> Model:
+    """Rebuild a model described by ``model_to_dict``, ready to predict."""
+
+    if payload.get("format") != _FORMAT_VERSION:
+        raise ValueError(
+            f"Unsupported model format: {payload.get('format')}. Expected '{_FORMAT_VERSION}'."
+        )
+
+    # The first JSON files had no model type.
+    model_type = payload.get("model_type") or "NeuralNetwork"
+    if model_type == "NeuralNetwork":
+        layers = payload.get("layers")
+        if not isinstance(layers, list):
+            raise ValueError("Invalid model JSON: 'layers' must be a list")
+        return NeuralNetwork([_deserialize_layer(layer) for layer in layers]).eval()
+
+    for estimator, (_, deserialize) in _ESTIMATORS.items():
+        if model_type == estimator.__name__:
+            return deserialize(payload)
+
+    raise ValueError(f"Unsupported model type in JSON: {model_type}")
 
 
 def save_model(model: Model, file_path: str | Path) -> Path:
@@ -662,65 +489,16 @@ def load_model(file_path: str | Path) -> Model:
     return model_from_dict(json.loads(Path(file_path).read_text(encoding="utf-8")))
 
 
-def model_from_dict(payload: dict[str, Any]) -> Model:
-    """Rebuild a model described by ``model_to_dict``, ready to predict."""
-
-    if payload.get("format") != _FORMAT_VERSION:
-        raise ValueError(
-            f"Unsupported model format: {payload.get('format')}. Expected '{_FORMAT_VERSION}'."
-        )
-
-    model_type = payload.get("model_type")
-    if model_type is None:
-        # Backward compatibility with legacy JSON files.
-        model_type = "NeuralNetwork"
-
-    if model_type == "NeuralNetwork":
-        layers_payload = payload.get("layers")
-        if not isinstance(layers_payload, list):
-            raise ValueError("Invalid model JSON: 'layers' must be a list")
-        layers = [_deserialize_layer(item) for item in layers_payload]
-        return NeuralNetwork(layers).eval()
-
-    if model_type == "KNeighborsClassifier":
-        return _deserialize_knn_model(payload)
-
-    if model_type == "KMeans":
-        return _deserialize_kmeans_model(payload)
-
-    if model_type == "DBSCAN":
-        return _deserialize_dbscan_model(payload)
-
-    if model_type == "PCA":
-        return _deserialize_pca_model(payload)
-
-    if model_type == "RandomForestClassifier":
-        return _deserialize_random_forest_model(payload)
-
-    if model_type == "XGBoostClassifier":
-        return _deserialize_xgboost_model(payload)
-
-    if model_type == "RegressionTreeRegressor":
-        return _deserialize_regression_tree_model(payload)
-
-    if model_type == "DecisionTreeClassifier":
-        return _deserialize_decision_tree_model(payload)
-
-    raise ValueError(f"Unsupported model type in JSON: {model_type}")
-
-
-
 def save_predictions(
     test_csv_path: str | Path,
-    predictions: np.ndarray,
+    predictions: Tensor | np.ndarray,
     output_path: str | Path,
     class_names: list[str] | None = None,
     id_column: int = 0,
     delimiter: str = ",",
     skip_header: bool = False,
 ) -> None:
-    """
-    Save predictions with IDs to CSV.
+    """Save predictions with IDs to CSV.
 
     Extracts IDs from the test CSV, decodes one-hot predictions to class strings,
     and saves as CSV with columns: id, class.
@@ -735,6 +513,7 @@ def save_predictions(
         delimiter: CSV delimiter
         skip_header: Whether to skip the first row of test CSV (header)
     """
+
     # Load test CSV to extract IDs
     test_data = np.genfromtxt(
         test_csv_path, delimiter=delimiter, dtype=str, comments=None, skip_header=int(skip_header), ndmin=2
@@ -744,7 +523,10 @@ def save_predictions(
     ids = test_data[:, id_column]
 
     # Decode predictions: take argmax to get class indices
+    predictions = np.asarray(predictions)
     class_indices = np.argmax(predictions, axis=1)
+    if len(ids) != len(class_indices):
+        raise ValueError(f"The CSV has {len(ids)} samples, but there are {len(class_indices)} predictions")
 
     # Use provided class names or generate default ones
     if class_names is None:

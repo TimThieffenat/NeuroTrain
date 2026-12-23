@@ -6,7 +6,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
-from Core.layer import Activation, Layer
+from Core.layer import Activation, Layer, Sequential
 from Core.tensor import Tensor, no_grad
 
 
@@ -45,6 +45,8 @@ def class_indices(y: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 def one_hot(indices: np.ndarray, n_classes: int) -> np.ndarray:
+    """Turn class indices into rows of 0 with a single 1."""
+
     return np.eye(n_classes, dtype=np.float32)[indices]
 
 
@@ -87,8 +89,8 @@ class Estimator(Model, ABC):
         self._is_fitted = False
 
     @abstractmethod
-    def fit(self, x: Tensor, y: Tensor) -> "Estimator":
-        """Train the estimator using input features and targets."""
+    def fit(self, x: Tensor, y: Tensor | None = None) -> "Estimator":
+        """Train the estimator using input features and targets, which unsupervised models ignore."""
 
     @abstractmethod
     def predict(self, x: Tensor) -> Tensor:
@@ -96,12 +98,13 @@ class Estimator(Model, ABC):
 
     def __call__(self, x: Tensor) -> Tensor:
         """Make predictions when called as a function (for evaluation pipeline)."""
+
         return self.predict(x)
 
     def predict_proba(self, x: Tensor) -> Tensor:
         """Return class probabilities when available.
 
-        Tree classifiers should override this method. Regressors can keep the
+        Classifiers should override this method. The others can keep the
         default behavior and only implement ``predict``.
         """
 
@@ -120,11 +123,14 @@ class Estimator(Model, ABC):
 
         self._is_fitted = True
 
+    def _check_fitted(self) -> None:
+        """To be called by subclasses before using what was learned."""
 
-TreeModel = Estimator
+        if not self._is_fitted:
+            raise ValueError("Model has not been fitted yet. Call fit() first.")
 
 
-class NeuralNetwork(Model, Layer):
+class NeuralNetwork(Sequential, Model):
     """Composable neural network container.
 
     This class allows building networks step by step:
@@ -134,7 +140,7 @@ class NeuralNetwork(Model, Layer):
     """
 
     def __init__(self, layers: Iterable[Layer] | None = None):
-        self.layers = list(layers or [])
+        super().__init__(layers or [])
 
     def add(self, block: Layer | Callable[[Tensor], Tensor], name: str | None = None) -> "NeuralNetwork":
         """Append a layer or activation block to the model."""
@@ -150,33 +156,8 @@ class NeuralNetwork(Model, Layer):
 
         raise TypeError("block must be a Layer instance or a callable activation")
 
-    def forward(self, x: Tensor) -> Tensor:
-        output = x
-        for layer in self.layers:
-            output = layer(output)
-        return output
-
-    def parameters(self) -> list[Tensor]:
-        params: list[Tensor] = []
-        for layer in self.layers:
-            params.extend(layer.parameters())
-        return params
-
-    def set_training_mode(self, training: bool) -> None:
-        """Toggle training/eval mode for layers that support it."""
-
-        for layer in self.layers:
-            if hasattr(layer, "set_training_mode"):
-                layer.set_training_mode(training)
-
     def predict(self, x: Tensor) -> Tensor:
-        """Inference with dropout disabled."""
+        """Inference without dropout or gradients. The model keeps its training or evaluation mode."""
 
-        self.eval()
-        with no_grad():
+        with evaluation_mode(self):
             return self(x)
-
-
-# Backward-compatible alias during transition.
-NeuralNetworkModel = NeuralNetwork
-LegacyModel = NeuralNetwork

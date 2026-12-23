@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from Core.activation import relu
-from Core.dropout import Dropout
 from Core.layer import Linear
 from Core.loss import mse_loss
 from Core.model import NeuralNetwork

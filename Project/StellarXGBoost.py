@@ -22,14 +22,13 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
-	sys.path.insert(0, str(PROJECT_ROOT))
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from Core.loss import categorical_cross_entropy
 from Data.dataset import load_csv, train_val_split
 from Evaluation.eval import Tester
 from Export.model_io import load_model, save_model, save_predictions
 from Tree.xgboost import XGBoostClassifier
-
 
 # ============================================================================
 # CONFIGURATION
@@ -69,11 +68,11 @@ EVAL_BATCH_SIZE = 4096
 
 # Load training data with ID column dropped
 dataset = load_csv(
-	data_path,
-	target_columns=-1,  # Last column is the target (class label)
-	delimiter=",",
-	skip_header=True,
-	id_columns=0,  # Drop the ID column (column 0)
+    data_path,
+    target_columns=-1,  # Last column is the target (class label)
+    delimiter=",",
+    skip_header=True,
+    id_columns=0,  # Drop the ID column (column 0)
 )
 
 # Split into training (80%) and validation (20%) datasets
@@ -90,39 +89,39 @@ model = None
 # ============================================================================
 
 if TRAIN:
-	print("=" * 70)
-	print("TRAINING XGBOOST-STYLE CLASSIFIER")
-	print("=" * 70)
+    print("=" * 70)
+    print("TRAINING XGBOOST-STYLE CLASSIFIER")
+    print("=" * 70)
 
-	xgb_model = XGBoostClassifier(
-		n_rounds=N_ROUNDS,
-		learning_rate=LEARNING_RATE,
-		max_depth=MAX_DEPTH,
-		min_samples_split=MIN_SAMPLES_SPLIT,
-		min_samples_leaf=MIN_SAMPLES_LEAF,
-		subsample=SUBSAMPLE,
-		split_strategy=SPLIT_STRATEGY,
-		max_split_candidates=MAX_SPLIT_CANDIDATES,
-		l2_regularization=L2_REGULARIZATION,
-		random_state=RANDOM_STATE,
-		verbose=True,
-	)
+    xgb_model = XGBoostClassifier(
+        n_rounds=N_ROUNDS,
+        learning_rate=LEARNING_RATE,
+        max_depth=MAX_DEPTH,
+        min_samples_split=MIN_SAMPLES_SPLIT,
+        min_samples_leaf=MIN_SAMPLES_LEAF,
+        subsample=SUBSAMPLE,
+        split_strategy=SPLIT_STRATEGY,
+        max_split_candidates=MAX_SPLIT_CANDIDATES,
+        l2_regularization=L2_REGULARIZATION,
+        random_state=RANDOM_STATE,
+        verbose=True,
+    )
 
-	print(
-		f"Training XGBoost-style classifier with {N_ROUNDS} rounds, depth={MAX_DEPTH}, "
-		f"learning_rate={LEARNING_RATE}, subsample={SUBSAMPLE}, "
-		f"split={SPLIT_STRATEGY}({MAX_SPLIT_CANDIDATES})..."
-	)
-	xgb_model.fit(train_dataset.x, train_dataset.y)
-	print("✓ Training complete\n")
-	save_model(xgb_model, model_path)
-	print(f"✓ Model saved to {model_path}\n")
+    print(
+        f"Training XGBoost-style classifier with {N_ROUNDS} rounds, depth={MAX_DEPTH}, "
+        f"learning_rate={LEARNING_RATE}, subsample={SUBSAMPLE}, "
+        f"split={SPLIT_STRATEGY}({MAX_SPLIT_CANDIDATES})..."
+    )
+    xgb_model.fit(train_dataset.x, train_dataset.y)
+    print("✓ Training complete\n")
+    save_model(xgb_model, model_path)
+    print(f"✓ Model saved to {model_path}\n")
 
-	model = xgb_model
+    model = xgb_model
 
 if model is None and (EVAL or INFERENCE):
-	model = load_model(model_path)
-	print(f"✓ Model loaded from {model_path}\n")
+    model = load_model(model_path)
+    print(f"✓ Model loaded from {model_path}\n")
 
 
 # ============================================================================
@@ -130,22 +129,22 @@ if model is None and (EVAL or INFERENCE):
 # ============================================================================
 
 if EVAL:
-	print("=" * 70)
-	print("EVALUATION ON VALIDATION SET")
-	print("=" * 70)
+    print("=" * 70)
+    print("EVALUATION ON VALIDATION SET")
+    print("=" * 70)
 
-	tester = Tester(model=model, loss_fn=categorical_cross_entropy)
-	metrics = tester.test(
-		val_dataset,
-		metrics=["accuracy", "precision", "recall", "f1", "balanced_accuracy"],
-		batch_size=EVAL_BATCH_SIZE,
-		average="macro",
-	)
+    tester = Tester(model=model, loss_fn=categorical_cross_entropy)
+    metrics = tester.test(
+        val_dataset,
+        metrics=["accuracy", "precision", "recall", "f1", "balanced_accuracy"],
+        batch_size=EVAL_BATCH_SIZE,
+        average="macro",
+    )
 
-	print("\nValidation Metrics:")
-	for metric_name, value in metrics.items():
-		print(f"  {metric_name:.<30} {value:.4f}")
-	print()
+    print("\nValidation Metrics:")
+    for metric_name, value in metrics.items():
+        print(f"  {metric_name:.<30} {value:.4f}")
+    print()
 
 
 # ============================================================================
@@ -153,32 +152,33 @@ if EVAL:
 # ============================================================================
 
 if INFERENCE:
-	print("=" * 70)
-	print("INFERENCE ON TEST SET")
-	print("=" * 70)
+    print("=" * 70)
+    print("INFERENCE ON TEST SET")
+    print("=" * 70)
 
-	test_dataset = load_csv(
-		test_data_path,
-		target_columns=None,  # No labels in test data
-		delimiter=",",
-		skip_header=True,
-		id_columns=0,  # Drop ID column
-	)
+    test_dataset = load_csv(
+        test_data_path,
+        target_columns=None,  # No labels in test data
+        delimiter=",",
+        skip_header=True,
+        id_columns=0,  # Drop ID column
+        categories=train_dataset.categories,  # Same number for each text as in training
+    )
 
-	print(f"Generating predictions for {len(test_dataset.x)} test samples...")
-	y_pred = model.predict(test_dataset.x)
+    print(f"Generating predictions for {len(test_dataset.x)} test samples...")
+    y_pred = model.predict(test_dataset.x)
 
-	save_predictions(
-		test_data_path,
-		y_pred.numpy(),
-		result_path,
-		class_names=train_dataset.class_names,
-		id_column=0,
-		delimiter=",",
-		skip_header=True,
-	)
+    save_predictions(
+        test_data_path,
+        y_pred.numpy(),
+        result_path,
+        class_names=train_dataset.class_names,
+        id_column=0,
+        delimiter=",",
+        skip_header=True,
+    )
 
-	print(f"✓ Predictions saved to {result_path}\n")
+    print(f"✓ Predictions saved to {result_path}\n")
 
 print("=" * 70)
 print("✅ XGBoost pipeline complete!")

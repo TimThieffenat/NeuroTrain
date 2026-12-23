@@ -1,6 +1,8 @@
-"""Evaluation package exports."""
+"""Metrics, and helpers to measure a model on a dataset."""
 
 from Evaluation.eval import (
+    Tester,
+    average_loss,
     eval,
     evaluate,
     evaluate_classification,
@@ -23,6 +25,8 @@ from Evaluation.metrics import (
 )
 
 __all__ = [
+    "Tester",
+    "average_loss",
     "predict_dataset",
     "evaluate_classification",
     "evaluate_regression",
