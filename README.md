@@ -219,7 +219,7 @@ Implemented:
 - Class Weight
 - Tree
 - RandomForest
-- Gradient Boosting (simplified XGBoost)
+- Gradient Boosting (XGBoost)
 - K-Nearest Neighbors
 - K-Means
 - DBSCAN

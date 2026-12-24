@@ -1,12 +1,12 @@
 """
-Stellar Classification Model Training using XGBoost-style Gradient Boosting
+Stellar Classification Model Training using XGBoost
 
-This script trains an XGBoost-style classifier to classify stellar objects
+This script trains an XGBoost classifier to classify stellar objects
 (GALAXY, STAR, QSO) using the StellarClassPrediction dataset.
 
 The model uses:
-  - One-vs-Rest gradient boosting for multi-class classification
-  - Regression trees as weak learners
+  - Gradient boosting with a softmax over the classes
+  - Trees that follow the gradient and the hessian of the loss
   - Learning-rate shrinkage and row subsampling
   - L2 regularization on leaf values
   - No dropout or normalization needed (tree-based model)
@@ -90,7 +90,7 @@ model = None
 
 if TRAIN:
     print("=" * 70)
-    print("TRAINING XGBOOST-STYLE CLASSIFIER")
+    print("TRAINING XGBOOST CLASSIFIER")
     print("=" * 70)
 
     xgb_model = XGBoostClassifier(
@@ -108,7 +108,7 @@ if TRAIN:
     )
 
     print(
-        f"Training XGBoost-style classifier with {N_ROUNDS} rounds, depth={MAX_DEPTH}, "
+        f"Training XGBoost classifier with {N_ROUNDS} rounds, depth={MAX_DEPTH}, "
         f"learning_rate={LEARNING_RATE}, subsample={SUBSAMPLE}, "
         f"split={SPLIT_STRATEGY}({MAX_SPLIT_CANDIDATES})..."
     )

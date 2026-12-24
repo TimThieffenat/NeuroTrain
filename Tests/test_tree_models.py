@@ -159,7 +159,7 @@ def test_xgboost_classifier_fit_and_predict_produce_probabilities():
     np.testing.assert_allclose(np.sum(probabilities, axis=1), np.ones(160), atol=1e-6)
 
 
-def test_xgboost_classifier_supports_multiclass_ovr():
+def test_xgboost_classifier_supports_multiclass():
     x_data = np.random.randn(180, 4).astype(np.float32)
     combined = x_data[:, 0] + 0.5 * x_data[:, 1] - x_data[:, 2]
     y_idx = np.minimum(np.digitize(combined, bins=[-0.5, 0.5]), 2)
@@ -189,3 +189,44 @@ def test_xgboost_predict_before_fit_raises_value_error():
 
     with pytest.raises(ValueError, match="not been fitted"):
         model.predict(Tensor(np.random.randn(5, 2).astype(np.float32)))
+
+
+def test_xgboost_first_leaves_follow_the_newton_step():
+    # Two classes with as many samples: probabilities 0.5, gradients +-0.5, hessians 0.5.
+    x = Tensor(np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).reshape(-1, 1))
+    y = Tensor(np.array([0, 0, 0, 1, 1, 1]))
+    model = XGBoostClassifier(n_rounds=1, learning_rate=0.5, l2_regularization=1.0).fit(x, y)
+
+    root = model.boosters_[0][0].root
+    assert (root.feature_index, root.threshold) == (0, 0.0)
+    assert np.isclose(root.left.value, 1.5 / 2.5) and np.isclose(root.right.value, -1.5 / 2.5)
+    gap = 2 * 0.5 * 1.5 / 2.5
+    assert np.isclose(model.predict_proba(x).numpy()[0, 0], 1 / (1 + np.exp(-gap)))
+
+
+def test_xgboost_splits_like_a_search_through_every_threshold():
+    rng = np.random.default_rng(4)
+    x_data = rng.integers(0, 6, size=(150, 3)).astype(float)
+    x_data[rng.random(x_data.shape) < 0.1] = np.nan
+    y_idx = (np.nan_to_num(x_data[:, 1], nan=9) + rng.normal(size=150) > 3).astype(int)
+    model = XGBoostClassifier(n_rounds=1, max_depth=1, min_samples_leaf=5).fit(Tensor(x_data), Tensor(y_idx))
+
+    share = np.mean(y_idx == 0)
+    gradients, hessian = (y_idx == 0) - share, 2 * share * (1 - share)
+    best = max(
+        (gradients[side].sum() ** 2 / (hessian * side.sum() + 1) + gradients[~side].sum() ** 2 / (hessian * (~side).sum() + 1), feature, value)
+        for feature in range(3)
+        for value in range(6)
+        for side in [x_data[:, feature] <= value]
+        if min(side.sum(), (~side).sum()) >= 5
+    )
+    root = model.boosters_[0][0].root
+    assert (root.feature_index, root.threshold) == best[1:]
+
+
+def test_xgboost_min_child_weight_stops_small_leaves():
+    x, y = Tensor(np.arange(20.0).reshape(-1, 1)), Tensor(np.arange(20) % 2)
+    tree = XGBoostClassifier(n_rounds=1, max_depth=None, min_child_weight=2.0).fit(x, y).boosters_[0][0]
+    assert all(len(rows) * 0.5 >= 2.0 for rows, _ in tree._leaves(x.numpy()))
+    with pytest.raises(ValueError, match="min_child_weight"):
+        XGBoostClassifier(min_child_weight=-1)

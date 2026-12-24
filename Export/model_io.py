@@ -317,6 +317,7 @@ def _serialize_xgboost(model: XGBoostClassifier) -> dict[str, Any]:
             "l2_regularization",
             "random_state",
             "verbose",
+            "min_child_weight",
         ),
         "classes": model.classes_.tolist(),
         "n_classes": model.n_classes_,
